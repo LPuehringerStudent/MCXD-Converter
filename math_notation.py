@@ -19,7 +19,7 @@ class Define:
 @dataclass
 class SymEval:
     expr: "ASTNode"
-    command: Optional[List[str]] = None
+    commands: Optional[List[List[str]]] = None
     result: Optional["ASTNode"] = None
 
 @dataclass
@@ -75,7 +75,7 @@ class Parens:
 
 @dataclass
 class Command:
-    items: List[str] = field(default_factory=list)
+    items: List[ASTNode] = field(default_factory=list)
 
 @dataclass
 class Eval:
@@ -109,6 +109,7 @@ PRECEDENCE = {
     "pow": PREC_POW,
     "neg": PREC_UNARY,
     "equal": PREC_EQUAL,
+    "greaterThan": PREC_EQUAL,
     "indexer": PREC_POSTFIX,
 }
 
@@ -119,6 +120,7 @@ INFIX_OPS = {
     "div": " / ",
     "pow": "^",
     "equal": " = ",
+    "greaterThan": " > ",
 }
 
 # ---------------------------------------------------------------------------
@@ -158,17 +160,22 @@ def mathml_to_ast(elem: etree._Element) -> ASTNode:
         # Not a standalone expression; handled by callers
         return Apply("boundVars", [mathml_to_ast(c) for c in elem])
     if tag == "command":
-        items = []
-        for c in elem:
-            child_tag = _local_name(c)
-            if child_tag == "sequence":
-                for s in c:
-                    items.append(_ast_to_string(mathml_to_ast(s)))
-            elif child_tag == "placeholder":
-                items.append("_")
-            else:
-                items.append(_ast_to_string(mathml_to_ast(c)))
-        return Command(items)
+        def _flatten_command(el):
+            result = []
+            for c in el:
+                child_tag = _local_name(c)
+                if child_tag == "sequence":
+                    result.extend(_flatten_command(c))
+                elif child_tag == "placeholder":
+                    result.append(Placeholder())
+                else:
+                    result.append(mathml_to_ast(c))
+            return result
+        return Command(_flatten_command(elem))
+    if tag == "symResult":
+        if len(elem) == 1:
+            return mathml_to_ast(elem[0])
+        return Apply("symResult", [mathml_to_ast(c) for c in elem])
     if tag == "symResult":
         if len(elem) == 1:
             return mathml_to_ast(elem[0])
@@ -217,20 +224,17 @@ def mathml_to_ast(elem: etree._Element) -> ASTNode:
             rhs = children[1]
             if isinstance(rhs, Apply) and rhs.op == "symEval":
                 # Convert Apply("symEval", ...) to SymEval node
-                # The symEval apply has: expr, command, symResult as children
                 expr = rhs.args[0] if len(rhs.args) > 0 else Placeholder()
-                cmd = None
+                commands = []
                 result = None
-                if len(rhs.args) > 1:
-                    cmd_node = rhs.args[1]
-                    if isinstance(cmd_node, Command):
-                        cmd = cmd_node.items
-                    elif isinstance(cmd_node, Apply) and cmd_node.op == "command":
-                        # Shouldn't happen if we handle command above
-                        pass
-                if len(rhs.args) > 2:
-                    result = rhs.args[2]
-                rhs = SymEval(expr, cmd, result)
+                for arg in rhs.args[1:]:
+                    if isinstance(arg, Command):
+                        commands.append(arg.items)
+                    elif isinstance(arg, Apply) and arg.op == "symResult":
+                        result = arg.args[0] if arg.args else None
+                    else:
+                        result = arg
+                rhs = SymEval(expr, commands if commands else None, result)
             elif isinstance(rhs, Apply) and rhs.op == "eval":
                 rhs = Eval(rhs.args[0]) if rhs.args else Eval(Placeholder())
             return Define(children[0], rhs)
@@ -238,15 +242,16 @@ def mathml_to_ast(elem: etree._Element) -> ASTNode:
     if tag == "symEval":
         children = [mathml_to_ast(c) for c in elem]
         expr = children[0] if len(children) > 0 else Placeholder()
-        cmd = None
+        commands = []
         result = None
-        if len(children) > 1:
-            cmd_node = children[1]
-            if isinstance(cmd_node, Command):
-                cmd = cmd_node.items
-        if len(children) > 2:
-            result = children[2]
-        return SymEval(expr, cmd, result)
+        for child in children[1:]:
+            if isinstance(child, Command):
+                commands.append(child.items)
+            elif isinstance(child, Apply) and child.op == "symResult":
+                result = child.args[0] if child.args else None
+            else:
+                result = child
+        return SymEval(expr, commands if commands else None, result)
     if tag == "apply":
         op_el = elem[0] if len(elem) > 0 else None
         op = _local_name(op_el) if op_el is not None else "unknown"
@@ -351,8 +356,13 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
     if isinstance(node, SymEval):
         expr = _ast_to_string(node.expr, PREC_ARROW)
         parts = [expr]
-        if node.command and len(node.command) > 0 and node.command != ["_"]:
-            parts.append(" | " + " ".join(node.command))
+        if node.commands and len(node.commands) > 0:
+            cmd_strs = []
+            for cmd in node.commands:
+                if not (len(cmd) == 1 and isinstance(cmd[0], Placeholder)):
+                    cmd_strs.append(" ".join(_ast_to_string(item) for item in cmd))
+            if cmd_strs:
+                parts.append(" | " + ", ".join(cmd_strs))
         if node.result is not None:
             parts.append(" -> " + _ast_to_string(node.result, PREC_ARROW))
         else:
@@ -467,7 +477,7 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
         return f"({_ast_to_string(node.expr)})"
 
     if isinstance(node, Command):
-        return " ".join(node.items)
+        return " ".join(_ast_to_string(item) for item in node.items)
 
     if isinstance(node, Eval):
         return _ast_to_string(node.expr)
@@ -491,7 +501,7 @@ TOKEN_SPEC = [
     ("PIPE", r"\|"),
     ("NUMBER", r"\d+(?:\.\d+)?"),
     ("IDENT", r"[A-Za-z_α-ωΑ-Ωπ∞][A-Za-z0-9_'α-ωΑ-Ωπ∞]*"),
-    ("OP", r"[+\-*/^=,()\[\]]"),
+    ("OP", r"[+\-*/^=,<>()\[\]]"),
     ("PLACEHOLDER", r"_"),
     ("SKIP", r"[ \t]+"),
     ("MISMATCH", r"."),
@@ -571,24 +581,45 @@ class Parser:
         node = self.parse_equal()
         if self.current().type == "PIPE":
             self.advance()
-            # Parse command items (identifiers separated by spaces)
-            items = []
-            while self.current().type == "IDENT":
-                items.append(self.advance().value)
-            # Now expect ARROW
+            commands = []
+            while True:
+                cmd = self.parse_one_command()
+                commands.append(cmd)
+                if self.current().type == "OP" and self.current().value == ",":
+                    self.advance()
+                    continue
+                break
             if self.current().type == "ARROW":
                 self.advance()
                 result = self.parse_arrow()
-                return SymEval(node, items, result)
-            return SymEval(node, items, None)
+                return SymEval(node, commands, result)
+            return SymEval(node, commands, None)
         return node
+
+    def parse_one_command(self) -> List[ASTNode]:
+        items = []
+        if self.current().type == "IDENT":
+            items.append(Id(self.advance().value))
+        else:
+            raise SyntaxError(f"Command must start with an identifier, got {self.current().value!r}")
+        # Parse optional expression after keyword (e.g., assume x > 0, solve a b c d)
+        if self.current().type not in ("ARROW", "EOF") and \
+           not (self.current().type == "OP" and self.current().value in (",", "|")):
+            expr = self.parse_equal()
+            items.append(expr)
+            # Multi-variable solve: collect additional bare identifiers
+            if isinstance(expr, Id):
+                while self.current().type == "IDENT":
+                    items.append(Id(self.advance().value))
+        return items
 
     def parse_equal(self) -> ASTNode:
         node = self.parse_add_sub()
-        if self.current().type == "OP" and self.current().value == "=":
-            self.advance()
+        if self.current().type == "OP" and self.current().value in ("=", ">", "<"):
+            op = self.advance().value
             rhs = self.parse_equal()
-            return Equal(node, rhs)
+            op_name = "equal" if op == "=" else "greaterThan" if op == ">" else "lessThan"
+            return Apply(op_name, [node, rhs])
         return node
 
     def parse_add_sub(self) -> ASTNode:
@@ -753,15 +784,21 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
         if isinstance(rhs, SymEval):
             sel = _make_math("symEval")
             sel.append(_ast_to_mathml(rhs.expr))
-            cmd_el = _make_math("command")
-            if rhs.command:
-                seq_el = _make_math("sequence")
-                for item in rhs.command:
-                    seq_el.append(_id_math(item))
-                cmd_el.append(seq_el)
+            if rhs.commands and len(rhs.commands) > 0:
+                for cmd in rhs.commands:
+                    cmd_el = _make_math("command")
+                    if cmd and not (len(cmd) == 1 and isinstance(cmd[0], Placeholder)):
+                        seq_el = _make_math("sequence")
+                        for item in cmd:
+                            seq_el.append(_ast_to_mathml(item))
+                        cmd_el.append(seq_el)
+                    else:
+                        cmd_el.append(_make_math("placeholder"))
+                    sel.append(cmd_el)
             else:
+                cmd_el = _make_math("command")
                 cmd_el.append(_make_math("placeholder"))
-            sel.append(cmd_el)
+                sel.append(cmd_el)
             if rhs.result is not None:
                 sr_el = _make_math("symResult")
                 sr_el.append(_ast_to_mathml(rhs.result))
@@ -785,15 +822,21 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
     if isinstance(node, SymEval):
         el = _make_math("symEval")
         el.append(_ast_to_mathml(node.expr))
-        cmd_el = _make_math("command")
-        if node.command:
-            seq_el = _make_math("sequence")
-            for item in node.command:
-                seq_el.append(_id_math(item))
-            cmd_el.append(seq_el)
+        if node.commands and len(node.commands) > 0:
+            for cmd in node.commands:
+                cmd_el = _make_math("command")
+                if cmd and not (len(cmd) == 1 and isinstance(cmd[0], Placeholder)):
+                    seq_el = _make_math("sequence")
+                    for item in cmd:
+                        seq_el.append(_ast_to_mathml(item))
+                    cmd_el.append(seq_el)
+                else:
+                    cmd_el.append(_make_math("placeholder"))
+                el.append(cmd_el)
         else:
+            cmd_el = _make_math("command")
             cmd_el.append(_make_math("placeholder"))
-        el.append(cmd_el)
+            el.append(cmd_el)
         if node.result is not None:
             sr_el = _make_math("symResult")
             sr_el.append(_ast_to_mathml(node.result))
@@ -905,7 +948,7 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
             el.append(_ast_to_mathml(args[1]))
             return el
 
-        if op in ("plus", "minus", "mult", "div", "pow", "equal"):
+        if op in ("plus", "minus", "mult", "div", "pow", "equal", "greaterThan"):
             el = _make_math("apply")
             el.append(_make_math(op))
             for a in args:
@@ -982,7 +1025,7 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
     if isinstance(node, Command):
         el = _make_math("sequence")
         for item in node.items:
-            el.append(_id_math(item))
+            el.append(_ast_to_mathml(item))
         return el
 
     if isinstance(node, Eval):
