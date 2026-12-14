@@ -213,28 +213,9 @@ def cmd_repack(args: argparse.Namespace) -> int:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="MCDX Converter")
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    unpack_parser = subparsers.add_parser("unpack", help="Unpack .mcdx to editable directory")
-    unpack_parser.add_argument("input", help="Input .mcdx file")
-    unpack_parser.add_argument("output", help="Output directory")
-
-    repack_parser = subparsers.add_parser("repack", help="Repack editable directory to .mcdx")
-    repack_parser.add_argument("input", help="Input directory (containing worksheet.yaml and assets/)")
-    repack_parser.add_argument("output", help="Output .mcdx file")
-    repack_parser.add_argument(
-        "--allow-fallback",
-        action="store_true",
-        help="If an edited math string cannot be parsed, keep the region's original math "
-             "(with a warning) instead of failing",
-    )
-
-    args = parser.parse_args()
-    if args.command == "unpack":
-        sys.exit(cmd_unpack(args))
-    elif args.command == "repack":
-        sys.exit(cmd_repack(args))
+    """``python3 mcdx_converter.py ...`` is kept as an alias of the ``mcdx`` CLI."""
+    from mcdx_cli import main as cli_main
+    sys.exit(cli_main())
 
 
 if __name__ == "__main__":

@@ -24,12 +24,53 @@ source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+Or install the `mcdx` command (into the active environment):
+
+```bash
+pip install -e .            # add [dev] for pytest
+```
+
 ## Usage
+
+`mcdx <command>` and `python3 mcdx_converter.py <command>` are the same tool.
+
+### Look at a worksheet
+
+```bash
+mcdx show input.mcdx
+```
+
+```
+[0] text: 5.57
+[1] math: f(x) := 1 / sqrt(2 * π) * e^(-(x^2 / 2))
+[11] math: N := [[33.18], [0]]
+[14] text: < 0 ->
+  [15] math: f''(0) -> -sqrt(2) / (2 * sqrt(π))
+```
+
+Inline math inside a text block is indented under it.
+
+### Diff worksheets in git
+
+`show` doubles as a git text converter, so `git diff` and `git log -p` show changed math instead of "binary files differ":
+
+```bash
+git config diff.mcdx.textconv "mcdx show"
+echo "*.mcdx diff=mcdx" >> .gitattributes
+```
+
+### Notation coverage
+
+```bash
+mcdx stats path/to/worksheets/          # or --json
+```
+
+This reports how many math regions survive the text notation unchanged, which MathML tags are involved in the failures, and lists each failing region. Use it on your own worksheets to see what the notation does not cover yet.
 
 ### Unpack a `.mcdx` file
 
 ```bash
-python3 mcdx_converter.py unpack input.mcdx output_directory/
+mcdx unpack input.mcdx output_directory/
 ```
 
 This creates:
@@ -68,7 +109,7 @@ If the tool can't parse a modified math string, repack stops with an error and w
 ### Repack to `.mcdx`
 
 ```bash
-python3 mcdx_converter.py repack output_directory/ output.mcdx
+mcdx repack output_directory/ output.mcdx
 ```
 
 The resulting `output.mcdx` is a valid Mathcad Prime document. Repack compares each region with the unpacked `assets/mathcad/worksheet.xml`: regions you did not edit are copied over verbatim, and if nothing was edited the worksheet is kept byte-for-byte. Edited math keeps the identifier labels (variable/constant) of the original.
@@ -88,7 +129,7 @@ python3 mcdx_converter.py repack my_sheet_edit/ my_sheet_modified.mcdx
 ## What is preserved
 
 - **Math regions**: Converted to editable strings. Unedited regions are written back exactly as they were.
-- **Text regions**: Plain text is extracted and editable; unedited text keeps its original XAML formatting.
+- **Text regions**: Plain text is extracted (from the region's XAML package in `mathcad/xaml/`) and editable. Unedited text keeps its formatting; edited text becomes plain text in the region's font, which Prime 12 accepts.
 - **Plot regions**: Preserved exactly via original XML (plot editing is not yet supported in YAML).
 - **All other files** (settings, results, headers, footers, relationships): Copied unchanged from `assets/`.
 
@@ -97,6 +138,23 @@ python3 mcdx_converter.py repack my_sheet_edit/ my_sheet_modified.mcdx
 - Only a subset of Mathcad's math constructs are supported for editable round-trip. Complex programming (if/for/while), units, 3D plots, and embedded Excel components are preserved but not editable in YAML.
 - `result.xml` (cached calculation results) is preserved as-is. Mathcad Prime will recalculate the sheet if the cached results are stale.
 - Editing a math region rebuilds it from the text notation. Some constructs come back as an equivalent but differently encoded expression (for example `2π` as an explicit multiplication); `tests/test_notation.py` lists the known gaps.
+
+## Python API
+
+```python
+from mcdx_worksheet import Worksheet
+
+ws = Worksheet.open("sheet.mcdx")
+for r in ws.regions():                       # same fields as in worksheet.yaml
+    print(r["region_id"], r["type"], r.get("math_string") or r.get("text"))
+ws.set_math("11", "N := [[1], [2]]")         # RepackError if it doesn't parse; region unchanged
+new_id = ws.add_math("z := N[1] * 2", after="11")
+ws.set_text("0", "Results")
+ws.delete("12")                              # inline math inside text can't be deleted alone
+ws.save("sheet-edited.mcdx")                 # existing files need overwrite=True
+```
+
+Prime renumbers region ids in document order when it saves, so ids are only stable within one file version.
 
 ## Tests
 
