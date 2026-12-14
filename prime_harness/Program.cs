@@ -37,6 +37,8 @@ static class Program
             var app = new ApplicationCreator();
             stage = "open";
             var ws = app.Open(input);
+            if (ws == null)
+                throw new InvalidDataException("Prime could not open the file (Open returned null)");
             loaded = true;
             stage = "synchronize";
             ws.Synchronize();

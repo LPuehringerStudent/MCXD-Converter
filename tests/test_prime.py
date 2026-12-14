@@ -57,3 +57,18 @@ def test_edited_worksheet_loads_and_keeps_other_math(prime_original, tmp_path):
         if key != rid:
             assert resaved[key] == reference[key], f"Prime changed region {key}"
     assert b"33.19" in resaved[rid]
+
+
+def test_broken_file_reports_not_loaded(tmp_path):
+    """A worksheet Prime refuses must come back as loaded=False with a reason."""
+    import zipfile
+    broken = tmp_path / "broken.mcdx"
+    with zipfile.ZipFile(SAMPLE) as src, zipfile.ZipFile(broken, "w") as dst:
+        for info in src.infolist():
+            data = src.read(info.filename)
+            if info.filename == "mathcad/worksheet.xml":
+                data = data[: len(data) // 2]  # truncated XML
+            dst.writestr(info, data)
+    result = check_in_prime(str(broken), keep_dir=str(tmp_path / "prime"))
+    assert not result.loaded
+    assert result.error
