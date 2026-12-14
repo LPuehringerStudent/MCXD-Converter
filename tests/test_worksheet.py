@@ -203,3 +203,30 @@ def test_delete_inline_math_is_refused():
     with pytest.raises(ValueError, match="inline"):
         ws.delete("25")
     assert ws.region("25") and not ws.dirty
+
+
+def _id_labels(ws, tmp_path, rid):
+    out = tmp_path / f"labels-{id(ws)}-{rid}.mcdx"
+    ws.save(str(out))
+    region = regions_by_id(read_zip(str(out))[WORKSHEET])[rid]
+    return [(e.text, e.get("labels")) for e in region.iter(f"{{{MATH_NS}}}id")]
+
+
+def test_new_definitions_get_prime_default_labels(tmp_path):
+    """Prime marks identifiers being defined with labels="*" (checked in Prime 12)."""
+    ws = Worksheet.open(SAMPLE)
+    f = ws.add_math("g(x) := x + 1")
+    w = ws.add_math("W[3] := 5")
+    k = ws.add_math("k := g(2)")
+    assert _id_labels(ws, tmp_path, f) == [("g", "*"), ("x", "*"), ("x", None)]
+    assert _id_labels(ws, tmp_path, w) == [("W", "*")]
+    assert _id_labels(ws, tmp_path, k) == [("k", "*"), ("g", None)]
+
+
+def test_edit_keeps_original_labels_and_labels_new_names(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    ws.set_math("11", "M := [[33.18], [0]]")  # renamed: new name gets "*"
+    assert _id_labels(ws, tmp_path, "11") == [("M", "*")]
+    ws2 = Worksheet.open(SAMPLE)
+    ws2.set_math("11", "N := [[1], [0]]")  # same name keeps its original label
+    assert _id_labels(ws2, tmp_path, "11") == [("N", "VARIABLE")]
