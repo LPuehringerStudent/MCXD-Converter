@@ -98,6 +98,19 @@ def _winepath(path: str) -> str:
     raise RuntimeError(f"winepath failed for {path}: {out.stderr.strip()}")
 
 
+def _parse_report(output: str) -> Optional[dict]:
+    """The harness's JSON line, if it printed one."""
+    for line in reversed(output.splitlines()):
+        line = line.strip()
+        start = line.find("{")
+        if start != -1 and line.endswith("}"):
+            try:
+                return json.loads(line[start:])
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
 def check_in_prime(mcdx_path: str, timeout: float = 900, keep_dir: Optional[str] = None) -> PrimeResult:
     """Open a copy of ``mcdx_path`` in Prime, recalculate, save it as a new file.
 
@@ -115,24 +128,22 @@ def check_in_prime(mcdx_path: str, timeout: float = 900, keep_dir: Optional[str]
 
     cmd = [_wine(), _dotnet_exe(), _winepath(dll), _winepath(src), _winepath(dst)]
     start = time.monotonic()
-    try:
-        proc = subprocess.run(cmd, env=_env(), capture_output=True, text=True, timeout=timeout)
-        log = proc.stdout + proc.stderr
-    except subprocess.TimeoutExpired as e:
-        log = f"timeout after {timeout}s\n{e.stdout or ''}{e.stderr or ''}"
-        return PrimeResult(False, False, "timeout", "timeout", None, time.monotonic() - start, log)
-    seconds = time.monotonic() - start
-
+    log = ""
     report = None
-    for line in reversed(log.splitlines()):
-        line = line.strip()
-        start_json = line.find("{")
-        if start_json != -1 and line.endswith("}"):
-            try:
-                report = json.loads(line[start_json:])
-                break
-            except json.JSONDecodeError:
-                continue
+    # The harness process occasionally dies before printing anything when it
+    # starts right after another Wine process; one retry covers that.
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(cmd, env=_env(), capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            log += f"timeout after {timeout}s\n{e.stdout or ''}{e.stderr or ''}"
+            return PrimeResult(False, False, "timeout", "timeout", None, time.monotonic() - start, log)
+        log += f"[attempt {attempt + 1}, exit {proc.returncode}]\n{proc.stdout}{proc.stderr}"
+        report = _parse_report(proc.stdout + proc.stderr)
+        if report is not None:
+            break
+        time.sleep(2)
+    seconds = time.monotonic() - start
     if report is None:
         return PrimeResult(False, False, "no result from harness", "harness", None, seconds, log)
     resaved = dst if os.path.exists(dst) else None
