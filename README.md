@@ -67,6 +67,14 @@ mcdx stats path/to/worksheets/          # or --json
 
 This reports how many math regions survive the text notation unchanged, which MathML tags are involved in the failures, and lists each failing region. Use it on your own worksheets to see what the notation does not cover yet.
 
+### Check against Prime's schemas
+
+```bash
+mcdx validate sheet.mcdx more/worksheets/   # exit 0 valid, 1 problems, 2 no schemas
+```
+
+Mathcad Prime ships the XML schemas of its file format inside its own `Ptc.Core.dll`. `mcdx validate` reads them from the installed Prime (no Prime process needed), extracts them once into `~/.cache/mcdx/schemas/` and checks every XML part of the package against them, printing `part:line: message` for each problem. The schemas stay on your machine; nothing of PTC's is part of this repository. The DLL is found in `WINEPREFIX`, `~/.local/share/wineprefixes/*`, `~/.wine` or `%ProgramFiles%\PTC\Mathcad Prime *`; set `MCDX_PTC_CORE` to point at it directly. `mcdx repack` runs the same check on its output and warns if it fails.
+
 ### Unpack a `.mcdx` file
 
 ```bash
@@ -174,7 +182,8 @@ Or in an MCP config file:
 | `delete_region(path, region_id)` | delete a region |
 | `check_math(math)` | validate an expression without touching a file |
 | `notation_help()` | the notation table |
-| `save_worksheet(path, out_path?, overwrite?)` | write to disk; replacing a file needs `overwrite=true` |
+| `validate_worksheet(path)` | check the current state against Prime's XML schemas (see "Check against Prime's schemas"); fast, Prime need not run |
+| `save_worksheet(path, out_path?, overwrite?)` | write to disk; replacing a file needs `overwrite=true`. Reports `schema_issues` (`null` when no Prime install provides the schemas) |
 | `close_worksheet(path, discard?)` | forget a worksheet; refuses unsaved edits unless `discard=true` |
 | `verify_in_prime(path)` | open the current state (unsaved edits included) in Mathcad Prime, recalculate, and report whether Prime accepted it and which regions it re-encoded. Only when `prime_check.py` is present and Prime runs (see "Checking in Mathcad Prime") |
 
@@ -229,4 +238,5 @@ Configuration lives in environment variables: `MCDX_WINE` (Wine binary, default 
 - `mcdx_converter.py` — Main CLI tool (unpack / repack)
 - `math_notation.py` — Bidirectional MathML ↔ readable string converter
 - `mcdx_utils.py` — ZIP/OPC and XML helpers
+- `mcdx_schema.py` — validation against the XSDs embedded in the installed Prime
 - `prime_check.py`, `prime_harness/` — end-to-end check in Mathcad Prime (Wine + automation API)

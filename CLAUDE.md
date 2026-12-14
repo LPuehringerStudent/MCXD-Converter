@@ -15,6 +15,7 @@ mcdx unpack 5.57.mcdx /tmp/out/      # -> /tmp/out/worksheet.yaml + /tmp/out/ass
 mcdx repack /tmp/out/ /tmp/out.mcdx  # --allow-fallback: keep original math on parse errors
 mcdx show 5.57.mcdx                  # one line per region; also a git textconv
 mcdx stats 5.57.mcdx                 # notation coverage (--json)
+mcdx validate 5.57.mcdx              # against the XSDs inside the installed Prime's Ptc.Core.dll
 python -m pytest                                          # single test: python -m pytest tests/test_notation.py -k region-16
 ```
 
@@ -32,7 +33,8 @@ Three modules, flat layout:
 - `mcdx_regions.py` — region-level XML logic: `region_to_dict` (region → YAML dict), `dict_to_region` (dict → region, verbatim where unedited), `math_from_string`, `RepackError`, `worksheet_root` (namespace-safe root builder).
 - `mcdx_worksheet.py` — `Worksheet`: in-memory read/edit API (`open`, `regions`, `set_math`, `set_text`, `add_math`, `delete`, `save`). Holds ZIP entries in original order; unedited save returns the original bytes; per-region first-seen math kept in `_originals` for label transfer.
 - `mcdx_xaml.py` — text of text regions. Prime keeps it in `mathcad/xaml/*.XamlPackage` (linked via `item-idref` → `worksheet.xml.rels`); the worksheet `FlowDocument` is an empty placeholder. Prime 12 uses the placeholder if it has content, so edits go there; reads need the package (`text_lookup`).
-- `mcdx_cli.py` — the `mcdx` command (`unpack`, `repack`, `show`, `stats`); `mcdx_converter.main` delegates to it.
+- `mcdx_schema.py` — schema validation. Reads the XSDs embedded as .NET manifest resources in the installed Prime's `Ptc.Core.dll` (found via `MCDX_PTC_CORE`, Wine prefixes, `%ProgramFiles%`), identifies them by `targetNamespace` (later duplicates win), rewrites `xs:import` locations and caches them in `~/.cache/mcdx/schemas/<dll-sha>-v<N>/`. Never commit PTC's schemas. `validate_package(path|bytes)` → `[SchemaIssue(part, line, message)]`; `SchemaUnavailable` when there's no install. Tests needing the DLL skip without it.
+- `mcdx_cli.py` — the `mcdx` command (`unpack`, `repack` (warns on schema problems), `show`, `stats`, `validate`); `mcdx_converter.main` delegates to it.
 - `mcdx_mcp.py` — MCP server (`mcdx-mcp`, MCP Python SDK v2: `MCPServer`, `ToolError`; tools return `TypedDict`s so clients get structured output). Sessions: module-level `SESSIONS` dict keyed by absolute path. Tests drive it in-process with `mcp.Client(mcdx_mcp.server)` (anyio). `verify_in_prime` is registered only if `prime_check` imports; it compares math regions by document position because Prime renumbers region ids on save, and labels each difference `math` or `attributes`.
 - `mcdx_converter.py` — `unpack`/`repack` implementation (YAML ↔ package). Unpack extracts the whole ZIP into `assets/`, then reads only `mathcad/worksheet.xml` and turns each `<region>` into a YAML dict via `region_to_dict` (types: `math`, `text`, `plot`, `unknown`). Repack rebuilds `worksheet.xml` from YAML via `dict_to_region`, copies `assets/` verbatim and overwrites `mathcad/worksheet.xml` in the copy. Everything else in the package (results, settings, XAML FlowDocuments, rels) passes through untouched.
 - `math_notation.py` — bidirectional Mathcad MathML (`ml:` namespace) ↔ text notation, built around a dataclass AST (`Define`, `SymEval`, `Apply`, `Command`, `Eval`, …):

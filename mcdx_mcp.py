@@ -21,6 +21,7 @@ from mcp.types import ToolAnnotations
 from lxml import etree
 
 from mcdx_regions import RepackError
+from mcdx_schema import SchemaUnavailable, validate_package
 from mcdx_utils import WS_NS
 from mcdx_worksheet import Worksheet
 from math_notation import mathml_to_string, string_to_mathml
@@ -28,6 +29,8 @@ from math_notation import mathml_to_string, string_to_mathml
 INSTRUCTIONS = """\
 Edit Mathcad Prime worksheets (.mcdx). Workflow: open_worksheet -> list_regions ->
 read_region / edit_math / edit_text / add_math / delete_region -> save_worksheet.
+validate_worksheet checks the current state against Mathcad Prime's own XML schemas
+(save_worksheet does too and reports schema_issues).
 Math is written in a text notation (call notation_help); check_math validates a
 string without changing anything. Edits stay in memory until save_worksheet.
 Prime renumbers region ids when it saves a file, so re-list regions after reopening."""
@@ -111,6 +114,18 @@ class MathCheck(TypedDict):
 
 class Saved(TypedDict):
     saved_to: str
+    schema_issues: Optional[List[str]]  # None: Prime's schemas not available, not checked
+
+
+class SchemaProblem(TypedDict):
+    part: str
+    line: int
+    message: str
+
+
+class Validation(TypedDict):
+    valid: bool
+    issues: List[SchemaProblem]
 
 
 class Closed(TypedDict):
@@ -259,7 +274,25 @@ def save_worksheet(path: str, out_path: Optional[str] = None, overwrite: bool = 
     ws = _sheet(path)
     target = _key(out_path) if out_path else None
     saved = _run(ws.save, target, overwrite)
-    return {"saved_to": saved}
+    try:
+        issues: Optional[List[str]] = [str(i) for i in validate_package(saved)]
+    except SchemaUnavailable:
+        issues = None
+    return {"saved_to": saved, "schema_issues": issues}
+
+
+@server.tool(annotations=READ_ONLY)
+def validate_worksheet(path: str) -> Validation:
+    """Check the worksheet as it is now (unsaved edits included) against the XML
+    schemas of the installed Mathcad Prime. Fast; Prime itself need not be running.
+    A valid file can still be refused by Prime (verify_in_prime checks that)."""
+    ws = _sheet(path)
+    try:
+        issues = validate_package(ws.to_bytes())
+    except SchemaUnavailable as e:
+        raise ToolError(f"Prime's schemas are not available: {e}") from None
+    return {"valid": not issues,
+            "issues": [{"part": i.part, "line": i.line, "message": i.message} for i in issues]}
 
 
 @server.tool(annotations=READ_ONLY)

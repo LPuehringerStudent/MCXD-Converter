@@ -3,10 +3,12 @@
 import json
 import zipfile
 
+import pytest
 from lxml import etree
 
-from conftest import SAMPLE
+from conftest import SAMPLE, add_bogus_element, modified_sample
 from mcdx_cli import coverage, main
+from mcdx_schema import find_core_dll
 from mcdx_utils import MATH_NS, WS_NS
 from mcdx_worksheet import Worksheet
 
@@ -76,3 +78,45 @@ def test_cli_bad_file_exits_1(tmp_path, capsys):
     assert main(["show", str(bad)]) == 1
     assert "not a Mathcad Prime" in capsys.readouterr().err
     assert main(["show", str(tmp_path / "missing.mcdx")]) == 1
+
+
+# -- validate (needs Prime's Ptc.Core.dll for the schemas) --------------------
+
+needs_schemas = pytest.mark.skipif(find_core_dll() is None, reason="no Mathcad Prime Ptc.Core.dll found")
+
+
+@needs_schemas
+def test_validate_valid_file(capsys):
+    assert main(["validate", SAMPLE]) == 0
+    assert capsys.readouterr().out.strip() == f"{SAMPLE}: valid"
+
+
+@needs_schemas
+def test_validate_reports_issues(tmp_path, capsys):
+    bad = modified_sample(tmp_path / "bad.mcdx", add_bogus_element)
+    assert main(["validate", SAMPLE, bad]) == 1
+    out = capsys.readouterr().out
+    assert f"{SAMPLE}: valid" in out
+    assert f"{bad}: mathcad/worksheet.xml:" in out and "bogus" in out
+
+
+def test_validate_without_prime(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MCDX_PTC_CORE", str(tmp_path / "missing" / "Ptc.Core.dll"))
+    assert main(["validate", SAMPLE]) == 2
+    assert "MCDX_PTC_CORE" in capsys.readouterr().err
+
+
+@needs_schemas
+def test_repack_warns_about_invalid_output(tmp_path, capsys):
+    bad = modified_sample(tmp_path / "bad.mcdx", add_bogus_element)
+    assert main(["unpack", bad, str(tmp_path / "u")]) == 0
+    assert main(["repack", str(tmp_path / "u"), str(tmp_path / "out.mcdx")]) == 0
+    err = capsys.readouterr().err
+    assert "does not match Prime's schema" in err and "bogus" in err
+
+
+@needs_schemas
+def test_repack_of_valid_input_is_quiet(tmp_path, capsys):
+    assert main(["unpack", SAMPLE, str(tmp_path / "u")]) == 0
+    assert main(["repack", str(tmp_path / "u"), str(tmp_path / "out.mcdx")]) == 0
+    assert "schema" not in capsys.readouterr().err

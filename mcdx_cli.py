@@ -4,6 +4,7 @@
     mcdx repack  dir/ sheet.mcdx          and back (--allow-fallback, see README)
     mcdx show    sheet.mcdx               one line per region, readable
     mcdx stats   PATH... [--json]         notation coverage over worksheets
+    mcdx validate PATH...                 check against Prime's own XML schemas
 """
 
 import argparse
@@ -19,6 +20,7 @@ from lxml import etree
 
 from mcdx_converter import cmd_repack, cmd_unpack
 from mcdx_regions import math_from_string
+from mcdx_schema import SchemaUnavailable, validate_package
 from mcdx_utils import WS_NS
 from mcdx_worksheet import Worksheet
 from math_notation import mathml_to_string
@@ -135,6 +137,44 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_validate(args: argparse.Namespace) -> int:
+    """Exit 0 if every file matches Prime's schemas, 1 if not, 2 if the schemas
+    can't be loaded (no Prime install found)."""
+    invalid = False
+    for path in _find_mcdx(args.paths):
+        try:
+            issues = validate_package(path)
+        except SchemaUnavailable as e:
+            print(f"Error: can't load Prime's schemas: {e}", file=sys.stderr)
+            return 2
+        except (OSError, KeyError, zipfile.BadZipFile) as e:
+            print(f"{path}: could not read: {e}")
+            invalid = True
+            continue
+        if not issues:
+            print(f"{path}: valid")
+        invalid = invalid or bool(issues)
+        for issue in issues:
+            print(f"{path}: {issue}")
+    return 1 if invalid else 0
+
+
+def cmd_repack_checked(args: argparse.Namespace) -> int:
+    """repack, then warn if the output doesn't match Prime's schemas (only when
+    a Prime install is there to provide them)."""
+    status = cmd_repack(args)
+    if status == 0:
+        try:
+            issues = validate_package(args.output)
+        except SchemaUnavailable:
+            return status
+        if issues:
+            print(f"Warning: {args.output} does not match Prime's schema; Prime may refuse it:", file=sys.stderr)
+            for issue in issues:
+                print(f"  {issue}", file=sys.stderr)
+    return status
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mcdx", description="Read and edit Mathcad Prime .mcdx worksheets as text")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -150,7 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-fallback", action="store_true",
                    help="if an edited math string cannot be parsed, keep the region's original math "
                         "(with a warning) instead of failing")
-    p.set_defaults(func=cmd_repack)
+    p.set_defaults(func=cmd_repack_checked)
 
     p = sub.add_parser("show", help="print a worksheet as text, one line per region")
     p.add_argument("file", help=".mcdx file")
@@ -160,6 +200,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("paths", nargs="+", help=".mcdx files or directories (searched recursively)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("validate", help="check .mcdx files against the XML schemas of the installed Mathcad Prime")
+    p.add_argument("paths", nargs="+", help=".mcdx files or directories (searched recursively)")
+    p.set_defaults(func=cmd_validate)
     return parser
 
 

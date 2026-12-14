@@ -31,6 +31,25 @@ def regions_by_id(worksheet_xml: bytes) -> dict:
     return {r.get("region-id"): r for r in root.iter(f"{{{WS_NS}}}region")}
 
 
+def modified_sample(out_path, change) -> str:
+    """Copy of the sample with ``change(root)`` applied to mathcad/worksheet.xml."""
+    with zipfile.ZipFile(SAMPLE) as src, zipfile.ZipFile(out_path, "w") as dst:
+        for info in src.infolist():
+            data = src.read(info.filename)
+            if info.filename == "mathcad/worksheet.xml":
+                root = etree.fromstring(data)
+                change(root)
+                data = etree.tostring(root, xml_declaration=True, encoding="utf-8")
+            dst.writestr(info, data)
+    return str(out_path)
+
+
+def add_bogus_element(root, rid: str = "11") -> None:
+    """Schema-invalid change: an unknown element inside a region."""
+    region = next(r for r in root.iter(f"{{{WS_NS}}}region") if r.get("region-id") == rid)
+    region.append(etree.Element(f"{{{WS_NS}}}bogus"))
+
+
 def unpack(mcdx: str, out_dir: str) -> int:
     return cmd_unpack(SimpleNamespace(input=mcdx, output=out_dir))
 

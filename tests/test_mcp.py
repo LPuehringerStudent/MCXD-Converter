@@ -134,3 +134,45 @@ async def test_verify_in_prime(sheet):
     assert result["loaded"] is True, result
     assert result["changed_by_prime"] == []  # Prime keeps our encoding, labels included
     assert result["regions_checked"] == 16  # 15 math regions + the new one
+
+
+# -- schema validation (needs Prime's Ptc.Core.dll) ---------------------------
+
+def _has_schemas():
+    from mcdx_schema import find_core_dll
+    return find_core_dll() is not None
+
+
+needs_schemas = pytest.mark.skipif(not _has_schemas(), reason="no Mathcad Prime Ptc.Core.dll found")
+
+
+@needs_schemas
+async def test_validate_worksheet(sheet, tmp_path):
+    await call("add_math", path=sheet, math="z := 2π", after="11")
+    assert (await call("validate_worksheet", path=sheet)).structured_content == {"valid": True, "issues": []}
+    from conftest import add_bogus_element, modified_sample
+    bad = modified_sample(tmp_path / "bad.mcdx", add_bogus_element)
+    result = (await call("validate_worksheet", path=bad)).structured_content
+    assert result["valid"] is False
+    assert result["issues"][0]["part"] == "mathcad/worksheet.xml"
+    assert any("bogus" in i["message"] for i in result["issues"])
+
+
+@needs_schemas
+async def test_save_reports_schema_issues(sheet, tmp_path):
+    await call("edit_math", path=sheet, region_id="11", math="N := [[1], [2]]")
+    saved = (await call("save_worksheet", path=sheet, out_path=str(tmp_path / "ok.mcdx"))).structured_content
+    assert saved["schema_issues"] == []
+    from conftest import add_bogus_element, modified_sample
+    bad = modified_sample(tmp_path / "bad.mcdx", add_bogus_element)
+    saved = (await call("save_worksheet", path=bad, out_path=str(tmp_path / "bad-out.mcdx"))).structured_content
+    assert saved["saved_to"].endswith("bad-out.mcdx")  # still written, but flagged
+    assert any("bogus" in issue for issue in saved["schema_issues"])
+
+
+async def test_validate_without_prime(sheet, tmp_path, monkeypatch):
+    monkeypatch.setenv("MCDX_PTC_CORE", str(tmp_path / "missing" / "Ptc.Core.dll"))
+    result = await call("validate_worksheet", path=sheet)
+    assert result.is_error and "MCDX_PTC_CORE" in _error_text(result)
+    saved = (await call("save_worksheet", path=sheet, out_path=str(tmp_path / "o.mcdx"))).structured_content
+    assert saved["schema_issues"] is None  # not checked

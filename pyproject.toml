@@ -19,4 +19,4 @@ mcdx = "mcdx_cli:main_entry"
 mcdx-mcp = "mcdx_mcp:main"
 
 [tool.setuptools]
-py-modules = ["mcdx_cli", "mcdx_converter", "mcdx_mcp", "mcdx_regions", "mcdx_utils", "mcdx_worksheet", "mcdx_xaml", "math_notation"]
+py-modules = ["mcdx_cli", "mcdx_converter", "mcdx_mcp", "mcdx_regions", "mcdx_schema", "mcdx_utils", "mcdx_worksheet", "mcdx_xaml", "math_notation"]
