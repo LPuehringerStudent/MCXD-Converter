@@ -27,6 +27,7 @@ from lxml import etree
 from mcdx_regions import (
     RepackError,
     all_regions,
+    dict_to_region,
     math_from_string,
     parent_region,
     plain_attrs,
@@ -71,6 +72,11 @@ class Worksheet:
     def open(cls, path: str) -> "Worksheet":
         with open(path, "rb") as f:
             data = f.read()
+        return cls.from_bytes(data, path)
+
+    @classmethod
+    def from_bytes(cls, data: bytes, path: str) -> "Worksheet":
+        """A worksheet from .mcdx bytes; ``path`` is where :meth:`save` writes by default."""
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 entries = [(info, z.read(info.filename)) for info in z.infolist()]
@@ -83,9 +89,16 @@ class Worksheet:
 
     # -- reading ----------------------------------------------------------
 
-    def regions(self) -> List[Dict[str, Any]]:
-        """All regions in document order (nested inline math included)."""
+    def regions(self, include_xml: bool = False) -> List[Dict[str, Any]]:
+        """All regions in document order (nested inline math included).
+        ``include_xml`` adds each region's ``original_xml`` (as in worksheet.yaml)."""
+        if include_xml:
+            return [region_to_dict(r, self._text_lookup) for r in all_regions(self._root)]
         return [self._as_dict(r) for r in all_regions(self._root)]
+
+    def worksheet_attributes(self) -> Dict[str, str]:
+        """The worksheet root's plain attributes (as in worksheet.yaml)."""
+        return plain_attrs(self._root)
 
     def region(self, rid: str) -> Dict[str, Any]:
         return self._as_dict(self._find(rid))
@@ -235,6 +248,67 @@ class Worksheet:
             return math_from_string(text, tag, original)
         except Exception as e:
             raise RepackError(f"cannot parse math string {text!r}: {e}") from e
+
+    def apply_regions(self, regions_data: List[Dict[str, Any]], worksheet_attrs: Dict[str, Any],
+                      allow_fallback: bool = False) -> int:
+        """Make the worksheet match an edited region list (worksheet.yaml).
+
+        Regions whose dict still matches are kept verbatim; in edited ones,
+        every part that wasn't edited comes from the original (see
+        ``dict_to_region``). The list's order is the new top-level order;
+        regions left out are deleted. Nested regions (inline math) stay inside
+        their parent. Returns the number of edited regions. Raises RepackError
+        listing every region that can't be built; the worksheet is then unchanged.
+        """
+        base = {r.get("region-id"): r for r in all_regions(self._root)}
+        nested_ids = {rid for rid, r in base.items() if parent_region(r) is not None}
+        built: List[Tuple[str, etree._Element, bool]] = []
+        errors: List[str] = []
+        for data in regions_data:
+            rid = data.get("region_id")
+            orig = base.get(str(rid)) if rid is not None else None
+            try:
+                region, changed = dict_to_region(data, orig, allow_fallback, self._text_lookup)
+            except RepackError as e:
+                errors.append(f"region {rid}: {e}")
+                continue
+            built.append((str(rid), region, changed))
+        if errors:
+            raise RepackError("\n".join(errors))
+
+        n_changed = sum(changed for _rid, _region, changed in built)
+        unchanged = (
+            n_changed == 0
+            and [rid for rid, _r, _c in built] == [r.get("region-id") for r in all_regions(self._root)]
+            and {k: str(v) for k, v in worksheet_attrs.items()} == plain_attrs(self._root)
+        )
+        if unchanged:
+            return 0
+
+        root = worksheet_root(self._root, worksheet_attrs)
+        regions_el = root.find(_ws("regions"))
+        if regions_el is None:
+            regions_el = etree.SubElement(root, _ws("regions"))
+        for child in list(regions_el):
+            regions_el.remove(child)
+        # Top-level regions go into <regions>. Nested ones are already inside
+        # their parent's copy; swap in the edited ones, drop the removed ones.
+        for rid, region, _changed in built:
+            if rid not in nested_ids:
+                regions_el.append(region)
+        placed = {r.get("region-id"): r for r in all_regions(root)}
+        for rid, region, changed in built:
+            if rid in nested_ids and changed and rid in placed:
+                placed[rid].getparent().replace(placed[rid], region)
+        kept = {rid for rid, _r, _c in built}
+        for r in all_regions(root):
+            if r.get("region-id") in nested_ids and r.get("region-id") not in kept:
+                r.getparent().remove(r)
+        self._root = root
+        self._max_id = max([self._max_id] + [int(r.get("region-id")) for r in all_regions(root)
+                                             if (r.get("region-id") or "").isdigit()])
+        self._touch()
+        return n_changed
 
     def _touch(self) -> None:
         self._modified = True

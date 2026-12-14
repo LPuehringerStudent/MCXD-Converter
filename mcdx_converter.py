@@ -2,27 +2,26 @@
 """MCDX Converter - unpack and repack Mathcad Prime .mcdx files for editing."""
 
 import argparse
+import io
 import os
 import shutil
 import sys
-import tempfile
-from typing import List, Optional, Tuple
+import time
+import zipfile
+from typing import Dict
 
 import yaml
-from lxml import etree
 
-from mcdx_utils import WS_NS, create_mcdx, extract_mcdx, parse_xml, to_xml_bytes
+from mcdx_utils import extract_mcdx
+from mcdx_worksheet import Worksheet
 from mcdx_xaml import text_lookup
 from mcdx_regions import (  # noqa: F401  (math_from_string, RepackError re-exported)
     RepackError,
-    all_regions,
-    dict_to_region,
     math_from_string,
-    parent_region,
-    plain_attrs,
-    region_to_dict,
-    worksheet_root,
 )
+
+
+ORIGINAL_COPY = ".original.mcdx"  # unpack keeps the source here; repack builds on it
 
 
 def assets_text_lookup(assets_dir: str):
@@ -36,6 +35,46 @@ def assets_text_lookup(assets_dir: str):
     return text_lookup(read_part)
 
 
+def _asset_files(assets_dir: str) -> Dict[str, bytes]:
+    files = {}
+    for root, _dirs, names in os.walk(assets_dir):
+        for name in names:
+            path = os.path.join(root, name)
+            with open(path, "rb") as f:
+                files[os.path.relpath(path, assets_dir).replace(os.sep, "/")] = f.read()
+    return files
+
+
+def package_from_dir(input_dir: str) -> bytes:
+    """The package an unpacked directory stands for: the original file (kept by
+    unpack) with the files of ``assets/`` swapped in where they differ, removed
+    where deleted and appended where new. Entry order and compression come from
+    the original; if nothing differs, the original bytes are returned as they are.
+    Directories from older versions (no original copy) are zipped in sorted order."""
+    assets = _asset_files(os.path.join(input_dir, "assets"))
+    original_path = os.path.join(input_dir, ORIGINAL_COPY)
+    buf = io.BytesIO()
+    if not os.path.isfile(original_path):
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name in sorted(assets):
+                z.writestr(name, assets[name])
+        return buf.getvalue()
+    with open(original_path, "rb") as f:
+        original = f.read()
+    with zipfile.ZipFile(io.BytesIO(original)) as src:
+        infos = [i for i in src.infolist() if not i.is_dir()]
+        if {i.filename for i in infos} == set(assets) and all(src.read(i) == assets[i.filename] for i in infos):
+            return original
+        with zipfile.ZipFile(buf, "w") as dst:
+            for info in infos:
+                if info.filename in assets:
+                    dst.writestr(info, assets.pop(info.filename))
+            for name in sorted(assets):  # new files go last
+                dst.writestr(zipfile.ZipInfo(name, date_time=time.localtime()[:6]), assets[name],
+                             compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
+
+
 def cmd_unpack(args: argparse.Namespace) -> int:
     """Unpack a .mcdx file into an editable directory."""
     mcdx_path = args.input
@@ -44,57 +83,31 @@ def cmd_unpack(args: argparse.Namespace) -> int:
     if not os.path.exists(mcdx_path):
         print(f"Error: File not found: {mcdx_path}")
         return 1
+    try:
+        ws = Worksheet.open(mcdx_path)
+    except ValueError as e:
+        print(f"Error: {e}")
+        return 1
 
     os.makedirs(output_dir, exist_ok=True)
     assets_dir = os.path.join(output_dir, "assets")
-    os.makedirs(assets_dir, exist_ok=True)
-
     print(f"Extracting {mcdx_path} ...")
     extract_mcdx(mcdx_path, assets_dir)
+    shutil.copyfile(mcdx_path, os.path.join(output_dir, ORIGINAL_COPY))
 
-    worksheet_path = os.path.join(assets_dir, "mathcad", "worksheet.xml")
-    if not os.path.exists(worksheet_path):
-        print(f"Error: mathcad/worksheet.xml not found in {mcdx_path}")
-        return 1
-
-    with open(worksheet_path, "rb") as f:
-        worksheet_xml = f.read()
-
-    tree = parse_xml(worksheet_xml)
-    regions = tree.findall(f".//{{{WS_NS}}}region")
-    lookup = assets_text_lookup(assets_dir)
-
-    regions_data = []
-    for region in regions:
-        regions_data.append(region_to_dict(region, lookup))
-
-    # Also preserve worksheet-level attributes
-    worksheet_attrs = dict(tree.attrib)
-    for key in list(worksheet_attrs.keys()):
-        if "}" in key:
-            del worksheet_attrs[key]
-
+    regions_data = ws.regions(include_xml=True)
     yaml_data = {
         "format_version": "1.0",
-        "worksheet_attributes": worksheet_attrs,
+        "worksheet_attributes": ws.worksheet_attributes(),
         "regions": regions_data,
     }
-
     yaml_path = os.path.join(output_dir, "worksheet.yaml")
     with open(yaml_path, "w", encoding="utf-8") as f:
-        yaml.dump(
-            yaml_data,
-            f,
-            allow_unicode=True,
-            sort_keys=False,
-            default_flow_style=False,
-            width=120,
-        )
+        yaml.dump(yaml_data, f, allow_unicode=True, sort_keys=False, default_flow_style=False, width=120)
 
     print(f"Created {yaml_path} with {len(regions_data)} regions")
     print(f"Assets extracted to {assets_dir}")
     return 0
-
 
 
 def cmd_repack(args: argparse.Namespace) -> int:
@@ -105,7 +118,6 @@ def cmd_repack(args: argparse.Namespace) -> int:
 
     yaml_path = os.path.join(input_dir, "worksheet.yaml")
     assets_dir = os.path.join(input_dir, "assets")
-
     if not os.path.exists(yaml_path):
         print(f"Error: worksheet.yaml not found in {input_dir}")
         return 1
@@ -114,100 +126,29 @@ def cmd_repack(args: argparse.Namespace) -> int:
         return 1
 
     with open(yaml_path, "r", encoding="utf-8") as f:
-        yaml_data = yaml.safe_load(f)
+        yaml_data = yaml.safe_load(f) or {}
 
+    try:
+        ws = Worksheet.from_bytes(package_from_dir(input_dir), output_mcdx)
+    except ValueError as e:
+        print(f"Error: {e}")
+        return 1
     regions_data = yaml_data.get("regions", []) or []
-    worksheet_attrs = yaml_data.get("worksheet_attributes", {}) or {}
-
-    # The unpacked worksheet.xml is the reference for everything not edited.
-    base_path = os.path.join(assets_dir, "mathcad", "worksheet.xml")
-    base_root: Optional[etree._Element] = None
-    if os.path.exists(base_path):
-        with open(base_path, "rb") as f:
-            base_root = parse_xml(f.read())
-    base_regions = {r.get("region-id"): r for r in all_regions(base_root)} if base_root is not None else {}
-    lookup = assets_text_lookup(assets_dir)
-    nested_ids = {rid for rid, r in base_regions.items() if parent_region(r) is not None}
-
-    built: List[Tuple[str, etree._Element, bool]] = []
-    errors: List[str] = []
-    n_changed = 0
-    for data in regions_data:
-        rid = data.get("region_id")
-        orig = base_regions.get(str(rid)) if rid is not None else None
-        try:
-            region, changed = dict_to_region(data, orig, allow_fallback, lookup)
-        except RepackError as e:
-            errors.append(f"region {rid}: {e}")
-            continue
-        n_changed += changed
-        built.append((str(rid), region, changed))
-
-    if errors:
-        for err in errors:
-            print(f"Error: {err}", file=sys.stderr)
+    try:
+        n_changed = ws.apply_regions(regions_data, yaml_data.get("worksheet_attributes", {}) or {},
+                                     allow_fallback)
+    except RepackError as e:
+        for line in str(e).splitlines():
+            print(f"Error: {line}", file=sys.stderr)
         print("Nothing written. Fix the regions above, or pass --allow-fallback to keep their "
               "original math instead.", file=sys.stderr)
         return 1
+    ws.save(output_mcdx, overwrite=True)
 
-    unchanged = (
-        base_root is not None
-        and n_changed == 0
-        and [str(d.get("region_id")) for d in regions_data]
-        == [r.get("region-id") for r in all_regions(base_root)]
-        and dict(worksheet_attrs) == plain_attrs(base_root)
-    )
-
-    root: Optional[etree._Element] = None
-    if not unchanged:
-        root = worksheet_root(base_root, worksheet_attrs)
-        regions_el = root.find(f"{{{WS_NS}}}regions")
-        if regions_el is None:
-            regions_el = etree.SubElement(root, f"{{{WS_NS}}}regions")
-        for child in list(regions_el):
-            regions_el.remove(child)
-        # Top-level regions go into <regions>. Nested ones (inline math in
-        # text) are already inside their parent's copy; swap in edited ones.
-        for rid, region, _changed in built:
-            if rid not in nested_ids:
-                regions_el.append(region)
-        placed = {r.get("region-id"): r for r in all_regions(root)}
-        for rid, region, changed in built:
-            if rid in nested_ids and changed:
-                old = placed.get(rid)
-                if old is None:
-                    print(f"  Warning: region {rid} was nested in a region that no longer exists; dropped")
-                else:
-                    old.getparent().replace(old, region)
-        kept = {rid for rid, _r, _c in built}
-        for r in all_regions(root):
-            if r.get("region-id") in nested_ids and r.get("region-id") not in kept:
-                r.getparent().remove(r)
-
-    # Create temp directory for assembly
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # Copy assets
-        for item in os.listdir(assets_dir):
-            src = os.path.join(assets_dir, item)
-            dst = os.path.join(tmpdir, item)
-            if os.path.isdir(src):
-                shutil.copytree(src, dst)
-            else:
-                shutil.copy2(src, dst)
-
-        if root is not None:
-            # Prime writes worksheet.xml without declaration or indentation.
-            worksheet_path = os.path.join(tmpdir, "mathcad", "worksheet.xml")
-            os.makedirs(os.path.dirname(worksheet_path), exist_ok=True)
-            with open(worksheet_path, "wb") as f:
-                f.write(to_xml_bytes(root, declaration=False, pretty=False))
-
-        create_mcdx(tmpdir, output_mcdx)
-
-    if unchanged:
+    if n_changed == 0 and not ws.dirty:
         print("No edits found; worksheet.xml kept byte-for-byte")
     else:
-        print(f"Rebuilt {n_changed} edited region(s), kept {len(built) - n_changed} unchanged")
+        print(f"Rebuilt {n_changed} edited region(s), kept {len(regions_data) - n_changed} unchanged")
     print(f"Created {output_mcdx}")
     return 0
 

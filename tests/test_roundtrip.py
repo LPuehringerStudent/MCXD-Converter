@@ -147,3 +147,57 @@ def test_text_edit_goes_into_flowdocument(unpacked, tmp_path):
     assert repack(str(unpacked), str(out)) == 0
     edited = regions_by_id(read_zip(str(out))[WORKSHEET])["0"]
     assert "".join(edited.itertext()) == "5.58"
+
+
+# --- repack on top of the Worksheet core -------------------------------------
+
+def _infos(path):
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        return [(i.filename, i.compress_type) for i in z.infolist()]
+
+
+def test_unedited_repack_is_the_source_file(unpacked, tmp_path):
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    assert out.read_bytes() == open(SAMPLE, "rb").read()
+
+
+def test_edit_keeps_entry_order_and_compression(unpacked, tmp_path):
+    data = _load(unpacked)
+    _region(data, "N := [[33.18], [0]]")["math_string"] = "N := [[1], [0]]"
+    _save(unpacked, data)
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    assert _infos(str(out)) == _infos(SAMPLE)
+
+
+def test_edited_asset_is_picked_up(unpacked, tmp_path):
+    app = unpacked / "assets" / "docProps" / "app.xml"
+    app.write_bytes(app.read_bytes().replace(b"</properties>", b"<!-- edited --></properties>"))
+    (unpacked / "assets" / "extra.txt").write_text("new part")
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    parts = read_zip(str(out))
+    assert b"<!-- edited -->" in parts["docProps/app.xml"]
+    assert parts["extra.txt"] == b"new part"
+    assert [n for n, _ in _infos(str(out))][:-1] == [n for n, _ in _infos(SAMPLE)]  # new part goes last
+
+
+def test_deleted_asset_is_dropped(unpacked, tmp_path):
+    (unpacked / "assets" / "mathcad" / "footer.xml").unlink()
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    assert "mathcad/footer.xml" not in read_zip(str(out))
+
+
+def test_directory_unpacked_by_older_version_still_repacks(unpacked, tmp_path):
+    (unpacked / ".original.mcdx").unlink()
+    data = _load(unpacked)
+    _region(data, "N := [[33.18], [0]]")["math_string"] = "N := [[1], [0]]"
+    _save(unpacked, data)
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    assert sorted(read_zip(str(out))) == sorted(read_zip(SAMPLE))
+    assert b"<ml:real>1</ml:real>" in read_zip(str(out))[WORKSHEET]
+

@@ -56,13 +56,3 @@ def extract_mcdx(mcdx_path: str, dest_dir: str):
     os.makedirs(dest_dir, exist_ok=True)
     with zipfile.ZipFile(mcdx_path, "r") as z:
         z.extractall(dest_dir)
-
-
-def create_mcdx(source_dir: str, mcdx_path: str):
-    """Create a .mcdx ZIP archive from a directory."""
-    with zipfile.ZipFile(mcdx_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for root, _dirs, files in os.walk(source_dir):
-            for file in files:
-                file_path = os.path.join(root, file)
-                arcname = os.path.relpath(file_path, source_dir)
-                zf.write(file_path, arcname)

@@ -84,6 +84,7 @@ mcdx unpack input.mcdx output_directory/
 This creates:
 - `output_directory/worksheet.yaml` — editable representation of all worksheet regions
 - `output_directory/assets/` — all other files from the `.mcdx` ZIP (settings, results, XAML, etc.)
+- `output_directory/.original.mcdx` — a copy of the source file; repack builds on it, so the file keeps its internal order, and an unedited repack gives back the identical file
 
 ### Edit the worksheet
 
@@ -106,8 +107,12 @@ You can modify `math_string` directly. Math written inline in a text block appea
 | `x := expr =` | Definition that also shows its value |
 | `expr =` | Numeric evaluation |
 | `x = 3` | Equality (e.g. an equation to solve) |
-| `expr -> result` | Symbolic evaluation |
+| `expr -> result` | Symbolic evaluation; `expr ->` leaves the result to Prime |
 | `expr \| solve x -> result` | Symbolic evaluation with command |
+| `eqs \| solve a b c, float 3 -> r` | Several commands, a keyword with several variables |
+| `x := eqs \| solve x -> r =` | Symbolic evaluation whose value is also shown |
+| `g(a, b)`, `root(f(x), x, 0, 3)` | Call with several arguments |
+| `t.max` | Name with a literal subscript (t<sub>max</sub>), typed as in Prime |
 | `derivative(f(x), x)` | First derivative |
 | `derivative(f(x), x, 2)` | Higher-order derivative |
 | `integral(f(x), x, a, b)` | Definite integral |
@@ -115,11 +120,13 @@ You can modify `math_string` directly. Math written inline in a text block appea
 | `sqrt(x)`, `nthroot(n, x)` | Roots |
 | `2π`, `3x^2` | Implicit multiplication (number followed by a term) |
 | `-1` | Negative number; `-x` is negation, `neg(1)` negation of a number |
-| `{a + b} / 2`, `e^{-x / 2}` | Grouping that Prime implies (fraction, exponent); not shown in Prime |
+| `{a + b} / 2`, `e^{-x / 2}`, `a + {b + c}` | Grouping that Prime implies (fraction, exponent, right-nested sums from symbolic results); not shown in Prime |
 | `(a + b) / 2` | Explicit parentheses, shown in Prime |
 | `π`, `e`, `∞` | Constants |
 
-Precedence, from loosest: `:=`, `->`, `\|`, `=`/`>`, `+`/`-`, `*`/`/`/implicit multiplication, unary minus, `^`. So `-x^2` is `-(x^2)`.
+Precedence, from loosest: `:=`, `->`, `\|`, `=`/`>`, `+`/`-`, `*`/`/`/implicit multiplication, unary minus, `^`. So `-x^2` is `-(x^2)`. Operators are read left to right (`a = b = c` is `(a = b) = c`, as Prime stores chained equations).
+
+Built-ins Prime only accepts with its keyword label (`root`, `if`, `clear`, `maximize`, `minimize`, `find`/`Find`, `minerr`/`Minerr`, `odesolve`, `pdesolve`) get that label automatically; other built-in functions need none.
 
 If the tool can't parse a modified math string, repack stops with an error and writes nothing. Pass `--allow-fallback` to keep that region's original math instead (with a warning).
 
@@ -129,7 +136,7 @@ If the tool can't parse a modified math string, repack stops with an error and w
 mcdx repack output_directory/ output.mcdx
 ```
 
-The resulting `output.mcdx` is a valid Mathcad Prime document. Repack compares each region with the unpacked `assets/mathcad/worksheet.xml`: regions you did not edit are copied over verbatim, and if nothing was edited the worksheet is kept byte-for-byte. Edited math keeps the identifier labels (variable/constant) of the original.
+The resulting `output.mcdx` is a valid Mathcad Prime document. Repack compares each region with the unpacked `assets/mathcad/worksheet.xml`: regions you did not edit are copied over verbatim, and if nothing was edited the output is the original file byte-for-byte. Edited math keeps the identifier labels (variable/constant) of the original. Files you change, add or delete in `assets/` are changed, added or deleted in the package. Repack uses the same core as the Python API (`Worksheet.apply_regions`).
 
 ## Example
 
