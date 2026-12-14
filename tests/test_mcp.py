@@ -119,3 +119,18 @@ async def test_stdio_server_answers(sheet):
     async with Client(StdioServerParameters(command=exe)) as client:
         result = await client.call_tool("list_regions", {"path": sheet})
     assert len(result.structured_content["regions"]) == 27
+
+
+@pytest.mark.prime
+async def test_verify_in_prime(sheet):
+    import os
+
+    import prime_check
+    if os.environ.get("MCDX_PRIME") != "1" or not prime_check.prime_available():
+        pytest.skip("set MCDX_PRIME=1 and install Mathcad Prime under Wine")
+    await call("edit_math", path=sheet, region_id="11", math="N := [[1], [2]]")
+    await call("add_math", path=sheet, math="z := N[1] + 1", after="11")
+    result = (await call("verify_in_prime", path=sheet)).structured_content
+    assert result["loaded"] is True, result
+    assert [c for c in result["changed_by_prime"] if c["kind"] == "math"] == []
+    assert result["regions_checked"] == 16  # 15 math regions + the new one

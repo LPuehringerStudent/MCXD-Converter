@@ -6,7 +6,10 @@ Worksheets are held in memory per path. Nothing is written to disk until
 ``overwrite=True``.
 """
 
+import copy
 import os
+import tempfile
+import zipfile
 from typing import Any, Dict, List, Optional
 
 from typing_extensions import TypedDict
@@ -15,7 +18,10 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from lxml import etree
+
 from mcdx_regions import RepackError
+from mcdx_utils import WS_NS
 from mcdx_worksheet import Worksheet
 from math_notation import mathml_to_string, string_to_mathml
 
@@ -109,6 +115,21 @@ class Saved(TypedDict):
 
 class Closed(TypedDict):
     closed: str
+
+
+class PrimeChange(TypedDict):
+    region_id: str
+    kind: str  # "math": Prime reads it differently; "attributes": same math, different labels etc.
+    ours: str
+    prime: str
+
+
+class PrimeVerification(TypedDict):
+    loaded: bool
+    error: Optional[str]
+    seconds: float
+    regions_checked: int
+    changed_by_prime: List[PrimeChange]
 
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
@@ -250,6 +271,71 @@ def close_worksheet(path: str, discard: bool = False) -> Closed:
         raise ToolError(f"{key} has unsaved changes; save_worksheet first or pass discard=true")
     SESSIONS.pop(key, None)
     return {"closed": key}
+
+
+try:  # optional: only with the Prime harness (prime_check.py) installed
+    import prime_check
+except ImportError:  # pragma: no cover
+    prime_check = None
+
+
+def _math_in_order(data: bytes) -> List[tuple]:
+    """(region-id, canonical math XML) for each math region, in document order.
+
+    Prime renumbers region ids when it saves, so files are compared by position.
+    """
+    with zipfile.ZipFile(_bytes_io(data)) as z:
+        root = etree.fromstring(z.read("mathcad/worksheet.xml"))
+    result = []
+    for region in root.iter(f"{{{WS_NS}}}region"):
+        math = region.find(f"{{{WS_NS}}}math")
+        if math is not None and len(math):
+            result.append((region.get("region-id"), math[0]))
+    return result
+
+
+def _bytes_io(data: bytes):
+    import io
+    return io.BytesIO(data)
+
+
+def _c14n(elem) -> bytes:
+    return etree.tostring(copy.deepcopy(elem), method="c14n", exclusive=True)
+
+
+if prime_check is not None:
+    @server.tool(annotations=READ_ONLY)
+    def verify_in_prime(path: str) -> PrimeVerification:
+        """Open the worksheet as it is now (unsaved edits included) in Mathcad Prime,
+        recalculate it and save a copy. Reports whether Prime accepted it and which
+        math regions Prime re-encoded differently from what we wrote. Needs Mathcad
+        Prime (under Wine) running; takes a few seconds. Nothing is written to ``path``."""
+        if not prime_check.prime_available():
+            raise ToolError("Mathcad Prime is not available (see prime_check.py for configuration)")
+        ws = _sheet(path)
+        data = ws.to_bytes()
+        with tempfile.TemporaryDirectory(prefix="mcdx-verify-") as tmp:
+            ours = os.path.join(tmp, "worksheet.mcdx")
+            with open(ours, "wb") as f:
+                f.write(data)
+            result = prime_check.check_in_prime(ours, keep_dir=os.path.join(tmp, "prime"))
+            changes: List[PrimeChange] = []
+            checked = 0
+            if result.loaded and result.resaved_path:
+                with open(result.resaved_path, "rb") as f:
+                    theirs = _math_in_order(f.read())
+                mine = _math_in_order(data)
+                checked = len(mine)
+                if len(theirs) != len(mine):
+                    changes.append({"region_id": "*", "kind": "math", "ours": f"{len(mine)} math regions",
+                                    "prime": f"{len(theirs)} math regions"})
+                for (rid, a), (_, b) in zip(mine, theirs):
+                    if _c14n(a) != _c14n(b):
+                        ours_text, prime_text = mathml_to_string(a), mathml_to_string(b)
+                        kind = "attributes" if ours_text == prime_text else "math"
+                        changes.append({"region_id": rid, "kind": kind, "ours": ours_text, "prime": prime_text})
+        return {"loaded": result.loaded, "error": result.error, "seconds": round(result.seconds, 1),
+                "regions_checked": checked, "changed_by_prime": changes}
 
 
 def main() -> None:

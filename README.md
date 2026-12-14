@@ -167,6 +167,7 @@ Or in an MCP config file:
 | `notation_help()` | the notation table |
 | `save_worksheet(path, out_path?, overwrite?)` | write to disk; replacing a file needs `overwrite=true` |
 | `close_worksheet(path, discard?)` | forget a worksheet; refuses unsaved edits unless `discard=true` |
+| `verify_in_prime(path)` | open the current state (unsaved edits included) in Mathcad Prime, recalculate, and report whether Prime accepted it and which regions it re-encoded. Only when `prime_check.py` is present and Prime runs (see "Checking in Mathcad Prime") |
 
 Edits stay in memory until `save_worksheet`. Errors (bad math, unknown region, existing file) come back as tool errors the model can read and correct.
 
