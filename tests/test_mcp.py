@@ -132,5 +132,5 @@ async def test_verify_in_prime(sheet):
     await call("add_math", path=sheet, math="z := N[1] + 1", after="11")
     result = (await call("verify_in_prime", path=sheet)).structured_content
     assert result["loaded"] is True, result
-    assert [c for c in result["changed_by_prime"] if c["kind"] == "math"] == []
+    assert result["changed_by_prime"] == []  # Prime keeps our encoding, labels included
     assert result["regions_checked"] == 16  # 15 math regions + the new one
