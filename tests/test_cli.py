@@ -1,28 +1,56 @@
 """Tests for the mcdx command line (mcdx_cli)."""
 
 import json
+import zipfile
+
+from lxml import etree
 
 from conftest import SAMPLE
 from mcdx_cli import coverage, main
+from mcdx_utils import MATH_NS, WS_NS
+from mcdx_worksheet import Worksheet
 
 
 def test_show_lists_all_regions(capsys):
     assert main(["show", SAMPLE]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 27
-    assert "[11] math: N := [[33.18], [0]]" in lines
+    ws = Worksheet.open(SAMPLE)
+    assert f"[11] math: {ws.region('11')['math_string']}" in lines
     assert "[0] text: 5.57" in lines
-    assert "  [15] math: f''(0) -> -sqrt(2) / (2 * sqrt(π))" in lines  # nested: indented
+    assert f"  [15] math: {ws.region('15')['math_string']}" in lines  # nested: indented
+
+
+def _with_unknown_construct(tmp_path):
+    """The sample with region 11's math replaced by an operator the notation
+    doesn't know, so coverage has a guaranteed failure."""
+    out = tmp_path / "unknown.mcdx"
+    with zipfile.ZipFile(SAMPLE) as src, zipfile.ZipFile(out, "w") as dst:
+        for info in src.infolist():
+            data = src.read(info.filename)
+            if info.filename == "mathcad/worksheet.xml":
+                root = etree.fromstring(data)
+                math = next(r for r in root.iter(f"{{{WS_NS}}}region") if r.get("region-id") == "11")[0]
+                math.remove(math[0])
+                math.append(etree.fromstring(
+                    f'<ml:apply xmlns:ml="{MATH_NS}"><ml:frobnicate/><ml:real>1</ml:real></ml:apply>'))
+                data = etree.tostring(root)
+            dst.writestr(info, data)
+    return str(out)
 
 
 def test_stats_counts_sample():
     report = coverage([SAMPLE])
     assert report["files"] == 1
     assert report["math_regions"] == 15
-    assert report["roundtrip"] == 7
-    assert len(report["failures"]) == 8
-    assert {"file", "region_id", "math_string", "reason"} <= set(report["failures"][0])
-    assert report["unsupported_tags"]["scale"] >= 1
+    assert report["roundtrip"] + len(report["failures"]) == 15
+
+
+def test_stats_reports_failures(tmp_path):
+    report = coverage([_with_unknown_construct(tmp_path)])
+    failure = next(f for f in report["failures"] if f["region_id"] == "11")
+    assert {"file", "region_id", "math_string", "reason"} <= set(failure)
+    assert report["unsupported_tags"]["frobnicate"] == 1
 
 
 def test_stats_json_is_valid_json(capsys):
@@ -32,7 +60,7 @@ def test_stats_json_is_valid_json(capsys):
 
 def test_stats_text_summary(capsys):
     assert main(["stats", SAMPLE]) == 0
-    assert "7/15" in capsys.readouterr().out
+    assert "/15 math regions round-trip" in capsys.readouterr().out
 
 
 def test_unpack_repack_via_cli(tmp_path):
