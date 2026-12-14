@@ -1,5 +1,6 @@
 """Bidirectional converter between Mathcad MathML and human-readable strings."""
 
+import copy
 import re
 from dataclasses import dataclass, field
 from typing import List, Optional, Union
@@ -148,7 +149,7 @@ def mathml_to_ast(elem: etree._Element) -> ASTNode:
     if tag == "integer":
         return Integer(elem.text or "0")
     if tag == "id":
-        return Id(elem.text or "")
+        return Id(id_name(elem))
     if tag == "placeholder":
         return Placeholder()
     if tag == "parens":
@@ -256,9 +257,12 @@ def mathml_to_ast(elem: etree._Element) -> ASTNode:
     if tag == "apply":
         op_el = elem[0] if len(elem) > 0 else None
         op = _local_name(op_el) if op_el is not None else "unknown"
-        args = [mathml_to_ast(c) for c in elem[1:]]
-        if op == "id" and op_el is not None and op_el.text:
-            return Apply(op_el.text, args)
+        arg_els = list(elem[1:])
+        if op == "id" and len(arg_els) == 1 and _local_name(arg_els[0]) == "sequence":
+            arg_els = list(arg_els[0])  # f(a, b): Prime wraps several arguments in one sequence
+        args = [mathml_to_ast(c) for c in arg_els]
+        if op == "id" and op_el is not None and id_name(op_el):
+            return Apply(id_name(op_el), args)
 
         # Special forms
         if op == "derivative":
@@ -426,7 +430,9 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
             rhs_prec = prec
             if op == "pow":
                 rhs_prec = PREC_POW_RHS
-            elif op in ("minus", "div"):
+            else:
+                # Everything else is read left to right, so a right operand of
+                # the same precedence (a + {b + c}, m * {dv / dt}) needs grouping.
                 rhs_prec = prec + 1
             lhs = _ast_to_string(args[0], lhs_prec)
             rhs = _ast_to_string(args[1], rhs_prec)
@@ -520,7 +526,8 @@ def _starts_with_ident(s: str) -> bool:
 # Tokenizer
 # ---------------------------------------------------------------------------
 
-TOKEN_SPEC_IDENT = r"[A-Za-z_α-ωΑ-Ωπ∞][A-Za-z0-9_'α-ωΑ-Ωπ∞]*"
+# "t.max": a name with a literal subscript (Prime's own input for it)
+TOKEN_SPEC_IDENT = r"[A-Za-z_α-ωΑ-Ωπ∞][A-Za-z0-9_'α-ωΑ-Ωπ∞]*(?:\.[A-Za-z0-9_'α-ωΑ-Ωπ∞]+)?"
 
 TOKEN_SPEC = [
     ("ASSIGN", r":="),
@@ -576,6 +583,14 @@ def _definition_lhs(node: ASTNode) -> ASTNode:
     return node
 
 
+def _sym_eval(expr: ASTNode, commands, result: ASTNode) -> ASTNode:
+    """``a -> r =`` evaluates the whole symbolic evaluation (Prime stores
+    eval(symEval)); a computed result is never itself evaluated."""
+    if isinstance(result, Eval):
+        return Eval(SymEval(expr, commands, result.expr))
+    return SymEval(expr, commands, result)
+
+
 class Parser:
     def __init__(self, tokens: List[Token]):
         self.tokens = tokens
@@ -609,12 +624,18 @@ class Parser:
             return Define(_definition_lhs(node), rhs)
         return node
 
+    def _arrow_result(self) -> ASTNode:
+        """What follows "->": nothing means Prime fills in the result."""
+        if self.current().type == "EOF":
+            return Placeholder()
+        return self.parse_arrow()
+
     def parse_arrow(self) -> ASTNode:
         node = self.parse_pipe()
         if self.current().type == "ARROW":
             self.advance()
-            result = self.parse_arrow()
-            return SymEval(node, None, result)
+            result = self._arrow_result()
+            return _sym_eval(node, None, result)
         return node
 
     def parse_pipe(self) -> ASTNode:
@@ -631,8 +652,8 @@ class Parser:
                 break
             if self.current().type == "ARROW":
                 self.advance()
-                result = self.parse_arrow()
-                return SymEval(node, commands, result)
+                result = self._arrow_result()
+                return _sym_eval(node, commands, result)
             return SymEval(node, commands, None)
         return node
 
@@ -659,13 +680,13 @@ class Parser:
 
     def parse_equal(self) -> ASTNode:
         node = self.parse_add_sub()
-        if self.current().type == "OP" and self.current().value in ("=", ">", "<"):
+        while self.current().type == "OP" and self.current().value in ("=", ">", "<"):
             op = self.advance().value
             if op == "=" and self._at_expression_end():
                 return Eval(node)
-            rhs = self.parse_equal()
+            rhs = self.parse_add_sub()  # left to right: F = m * a = m nests like Prime
             op_name = "equal" if op == "=" else "greaterThan" if op == ">" else "lessThan"
-            return Apply(op_name, [node, rhs])
+            node = Apply(op_name, [node, rhs])
         return node
 
     def parse_add_sub(self) -> ASTNode:
@@ -842,6 +863,32 @@ def _make_math(tag: str) -> etree._Element:
     return etree.Element(f"{{{MATH_NS}}}{tag}", nsmap={"ml": MATH_NS})
 
 
+def _command_el(cmd: List[ASTNode]) -> etree._Element:
+    """``ml:command`` for one keyword with its arguments, as Prime nests them:
+    ``float`` alone, ``(float 3)``, ``(((solve a) b) c)``."""
+    el = _make_math("command")
+    if not cmd:
+        cmd = [Placeholder()]
+    node = _ast_to_mathml(cmd[0])
+    for item in cmd[1:]:
+        seq = _make_math("sequence")
+        seq.append(node)
+        seq.append(_ast_to_mathml(item))
+        node = seq
+    el.append(node)
+    return el
+
+
+def _symbolic_expression(el: etree._Element) -> etree._Element:
+    """Prime stores no numeric ``algorithm`` for integrals that are evaluated
+    symbolically (the expression of a symEval)."""
+    for alg in list(el.iter(f"{{{MATH_NS}}}algorithm")):
+        parent = alg.getparent()
+        if parent is not None and len(parent) and _local_name(parent[0]) == "integral":
+            parent.remove(alg)
+    return el
+
+
 def _ast_to_mathml(node: ASTNode) -> etree._Element:
     if isinstance(node, Define):
         el = _make_math("define")
@@ -849,22 +896,9 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
         rhs = node.rhs
         if isinstance(rhs, SymEval):
             sel = _make_math("symEval")
-            sel.append(_ast_to_mathml(rhs.expr))
-            if rhs.commands and len(rhs.commands) > 0:
-                for cmd in rhs.commands:
-                    cmd_el = _make_math("command")
-                    if cmd and not (len(cmd) == 1 and isinstance(cmd[0], Placeholder)):
-                        seq_el = _make_math("sequence")
-                        for item in cmd:
-                            seq_el.append(_ast_to_mathml(item))
-                        cmd_el.append(seq_el)
-                    else:
-                        cmd_el.append(_make_math("placeholder"))
-                    sel.append(cmd_el)
-            else:
-                cmd_el = _make_math("command")
-                cmd_el.append(_make_math("placeholder"))
-                sel.append(cmd_el)
+            sel.append(_symbolic_expression(_ast_to_mathml(rhs.expr)))
+            for cmd in rhs.commands or [[Placeholder()]]:
+                sel.append(_command_el(cmd))
             if rhs.result is not None:
                 sr_el = _make_math("symResult")
                 sr_el.append(_ast_to_mathml(rhs.result))
@@ -887,22 +921,9 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
 
     if isinstance(node, SymEval):
         el = _make_math("symEval")
-        el.append(_ast_to_mathml(node.expr))
-        if node.commands and len(node.commands) > 0:
-            for cmd in node.commands:
-                cmd_el = _make_math("command")
-                if cmd and not (len(cmd) == 1 and isinstance(cmd[0], Placeholder)):
-                    seq_el = _make_math("sequence")
-                    for item in cmd:
-                        seq_el.append(_ast_to_mathml(item))
-                    cmd_el.append(seq_el)
-                else:
-                    cmd_el.append(_make_math("placeholder"))
-                el.append(cmd_el)
-        else:
-            cmd_el = _make_math("command")
-            cmd_el.append(_make_math("placeholder"))
-            el.append(cmd_el)
+        el.append(_symbolic_expression(_ast_to_mathml(node.expr)))
+        for cmd in node.commands or [[Placeholder()]]:
+            el.append(_command_el(cmd))
         if node.result is not None:
             sr_el = _make_math("symResult")
             sr_el.append(_ast_to_mathml(node.result))
@@ -1026,11 +1047,15 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
             el.append(_ast_to_mathml(args[0]))
             return el
 
-        # Generic apply (function call with unknown operator name)
+        # Generic apply (function call): several arguments go into one sequence
         el = _make_math("apply")
-        el.append(_id_math(op))
+        el.append(_id_math(op, "KEYWORD" if op in KEYWORD_FUNCTIONS else None))
+        target = el
+        if len(args) > 1:
+            target = _make_math("sequence")
+            el.append(target)
         for a in args:
-            el.append(_ast_to_mathml(a))
+            target.append(_ast_to_mathml(a))
         return el
 
     if isinstance(node, Id):
@@ -1105,9 +1130,40 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
     raise ValueError(f"Unknown AST node type: {type(node)}")
 
 
-def _id_math(name: str) -> etree._Element:
+XAML_NS = "http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+PTC_WPF_NS = "clr-namespace:Ptc.Wpf;assembly=Ptc.Core"
+
+
+def id_name(el: etree._Element) -> str:
+    """Name of an ``ml:id``: ``t.max`` for a literal subscript, which Prime
+    stores as ``<Span>t<pw:Subscript>max</pw:Subscript></Span>``."""
+    span = next((c for c in el if etree.QName(c).localname == "Span"), None)
+    if span is None:
+        return el.text or ""
+    sub = next((c for c in span if etree.QName(c).localname == "Subscript"), None)
+    if sub is None:
+        return "".join(span.itertext())
+    return f"{span.text or ''}.{sub.text or ''}"
+
+
+# Built-ins Prime resolves only with labels="KEYWORD" (checked in Prime 12:
+# unlabeled they are "undefined" or "require the 'keyword' label"). Ordinary
+# built-in functions (sin, ln, max, polyroots, ...) resolve without a label.
+KEYWORD_FUNCTIONS = {"root", "if", "clear", "maximize", "minimize", "find", "Find",
+                     "minerr", "Minerr", "odesolve", "pdesolve"}
+
+
+def _id_math(name: str, labels: Optional[str] = None) -> etree._Element:
     el = _make_math("id")
-    el.text = name
+    if labels:
+        el.set("labels", labels)  # Prime writes labels before xml:space
+    base, dot, sub = name.partition(".")
+    if dot and base and sub:
+        span = etree.SubElement(el, f"{{{XAML_NS}}}Span", nsmap={None: XAML_NS, "pw": PTC_WPF_NS})
+        span.text = base
+        etree.SubElement(span, f"{{{PTC_WPF_NS}}}Subscript").text = sub
+    else:
+        el.text = name
     el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
     return el
 
@@ -1130,6 +1186,21 @@ def string_to_mathml(s: str) -> etree._Element:
     return ast_to_mathml(ast)
 
 
+def transfer_integral_algorithms(new: etree._Element, old: etree._Element) -> None:
+    """The k-th integral in ``new`` gets the ``algorithm`` of the k-th integral in
+    ``old``, or none if that one had none, in place. The notation does not show
+    it, and whether Prime stored one depends on the file's history."""
+    def integrals(root):
+        return [a for a in root.iter(f"{{{MATH_NS}}}apply") if len(a) and _local_name(a[0]) == "integral"]
+    alg_tag = f"{{{MATH_NS}}}algorithm"
+    for new_int, old_int in zip(integrals(new), integrals(old)):
+        for alg in new_int.findall(alg_tag):
+            new_int.remove(alg)
+        old_alg = old_int.find(alg_tag)
+        if old_alg is not None:
+            new_int.append(copy.deepcopy(old_alg))
+
+
 def transfer_id_attributes(new: etree._Element, old: etree._Element) -> None:
     """Copy ``ml:id`` attributes (``labels``, ``label-is-contextual``, ...) from
     ``old`` onto ``new``, in place.
@@ -1142,12 +1213,13 @@ def transfer_id_attributes(new: etree._Element, old: etree._Element) -> None:
     id_tag = f"{{{MATH_NS}}}id"
     old_by_name: dict = {}
     for el in old.iter(id_tag):
-        old_by_name.setdefault(el.text, []).append(el)
+        old_by_name.setdefault(id_name(el), []).append(el)
     seen: dict = {}
     for el in new.iter(id_tag):
-        k = seen.get(el.text, 0)
-        seen[el.text] = k + 1
-        candidates = old_by_name.get(el.text, [])
+        name = id_name(el)
+        k = seen.get(name, 0)
+        seen[name] = k + 1
+        candidates = old_by_name.get(name, [])
         if k < len(candidates):
             src = candidates[k]
             el.attrib.clear()

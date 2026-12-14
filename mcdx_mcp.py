@@ -47,8 +47,12 @@ NOTATION_HELP = """\
 | `W[i] := expr` | Indexed variable definition |
 | `expr = ` / `x = 3` | Evaluation / equality |
 | `y := expr =` | Definition that also shows its value |
-| `expr -> result` | Symbolic evaluation |
+| `expr -> result` | Symbolic evaluation; `expr ->` lets Prime fill in the result |
 | `expr \\| solve x -> result` | Symbolic evaluation with keyword |
+| `eqs \\| solve a b, float 3 ->` | Several keywords; a keyword with several variables |
+| `g(a, b)`, `root(f(x), x, 0, 3)` | Call with several arguments |
+| `t.max` | Name with a literal subscript (t with subscript max) |
+| `{a + b} / 2`, `a + {b + c}` | Grouping Prime implies (not shown); `(a + b)` shows parentheses |
 | `derivative(f(x), x)`, `derivative(f(x), x, 2)` | Derivatives |
 | `integral(f(x), x, a, b)` | Definite integral |
 | `limit(f(x), x, ∞)` | Limit |
@@ -146,8 +150,9 @@ class PrimeChange(TypedDict):
 class CalcResult(TypedDict):
     region_id: str
     math: str
-    value: Optional[str]  # what Prime shows after "=", in the text notation
-    error: Optional[str]  # Prime's error message for this region
+    value: Optional[str]     # what Prime shows after "=", in the text notation
+    symbolic: Optional[str]  # what Prime shows after "->"
+    error: Optional[str]     # Prime's error message for this region
 
 
 class PrimeVerification(TypedDict):
@@ -364,6 +369,26 @@ def _bytes_io(data: bytes):
     return io.BytesIO(data)
 
 
+ML = "{http://schemas.mathsoft.com/math50}"
+
+
+def _symbolic_result(elem) -> Optional[str]:
+    """Prime's symbolic result ("-> r") of a math region, if it has one."""
+    for sym in elem.iter(f"{ML}symResult"):
+        if len(sym) and etree.QName(sym[0]).localname != "placeholder":
+            return mathml_to_string(sym[0])
+    return None
+
+
+def _without_symbolic_results(elem):
+    """Copy without symResult contents: Prime computes those, they are results."""
+    elem = copy.deepcopy(elem)
+    for sym in elem.iter(f"{ML}symResult"):
+        for child in list(sym):
+            sym.remove(child)
+    return elem
+
+
 def _c14n(elem) -> bytes:
     """Canonical XML for comparing our math with Prime's. Labels Prime marks as
     contextual (references to defined names, built-in constants) are dropped:
@@ -380,8 +405,9 @@ if prime_check is not None:
     @server.tool(annotations=READ_ONLY)
     def verify_in_prime(path: str) -> PrimeVerification:
         """Calculate the worksheet as it is now (unsaved edits included) in Mathcad
-        Prime and return what Prime computed: ``results`` has the value (or Prime's
-        error message) of every math region that shows one, e.g. ``x =``.
+        Prime and return what Prime computed: ``results`` has the value of every
+        ``x =`` (``value``), the result of every ``expr ->`` (``symbolic``; write
+        ``expr ->`` to let Prime fill it in) and Prime's error messages.
         Also reports whether Prime accepted the file and ``changed_by_prime``:
         math regions Prime re-encoded differently from what we wrote ("math": reads
         differently, "attributes": same math). Text and plot regions are not compared.
@@ -412,14 +438,17 @@ if prime_check is not None:
                 # Prime renumbers regions on save: map its ids back to ours by position.
                 for (rid, a), (prime_rid, b) in zip(mine, theirs):
                     ours_text = mathml_to_string(a)
-                    if _c14n(a) != _c14n(b):
+                    if _c14n(_without_symbolic_results(a)) != _c14n(_without_symbolic_results(b)):
                         prime_text = mathml_to_string(b)
                         kind = "attributes" if ours_text == prime_text else "math"
                         changes.append({"region_id": rid, "kind": kind, "ours": ours_text, "prime": prime_text})
                     calc = calculated.get(prime_rid)
-                    if calc is not None and (calc.value is not None or calc.error is not None):
-                        results.append({"region_id": rid, "math": ours_text,
-                                        "value": calc.value, "error": calc.error})
+                    value = calc.value if calc else None
+                    error = calc.error if calc else None
+                    symbolic = _symbolic_result(b)
+                    if value is not None or error is not None or symbolic is not None:
+                        results.append({"region_id": rid, "math": ours_text, "value": value,
+                                        "symbolic": symbolic, "error": error})
         return {"loaded": result.loaded, "error": result.error, "seconds": round(result.seconds, 1),
                 "math_regions_checked": checked, "changed_by_prime": changes, "results": results,
                 "pending": result.pending}

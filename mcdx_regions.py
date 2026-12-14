@@ -12,7 +12,7 @@ from lxml import etree
 
 from mcdx_utils import MATH_NS, WS_NS, XAML_NS, WORKSHEET_NSMAP, parse_xml, to_xml_bytes
 from mcdx_xaml import flowdocument_text
-from math_notation import mathml_to_string, string_to_mathml, transfer_id_attributes
+from math_notation import mathml_to_string, string_to_mathml, transfer_id_attributes, transfer_integral_algorithms
 
 
 def _get_text_from_xaml(elem: etree._Element) -> str:
@@ -223,6 +223,7 @@ def math_from_string(
     math_inner = string_to_mathml(math_str)
     if original is not None:
         transfer_id_attributes(math_inner, original)
+        transfer_integral_algorithms(math_inner, original)
     _label_defined_ids(math_inner)
     # Wrap eval regions that contain simple expressions
     if math_tag == "eval" and math_inner.tag != f"{{{MATH_NS}}}eval":

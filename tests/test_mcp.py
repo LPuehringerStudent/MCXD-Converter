@@ -153,7 +153,7 @@ async def test_verify_in_prime_returns_results(sheet):
     c = (await call("add_math", path=sheet, math="q =", after=b)).structured_content["region_id"]
     result = (await call("verify_in_prime", path=sheet)).structured_content
     results = {r["region_id"]: r for r in result["results"]}
-    assert results[b] == {"region_id": b, "math": "L + 1 =", "value": "7", "error": None}
+    assert results[b] == {"region_id": b, "math": "L + 1 =", "value": "7", "symbolic": None, "error": None}
     assert results[c]["value"] is None and "undefined" in results[c]["error"]
     assert results["16"]["value"] == "[[0], [0.3989422804014327]]"  # existing evaluation, recalculated
     assert a not in results  # a definition has no value
@@ -222,3 +222,28 @@ async def test_save_as_moves_the_session(sheet, tmp_path):
     assert open(sheet, "rb").read() == original
     assert (await call("read_region", path=out, region_id="11")).structured_content["math_string"] \
         == "N := [[1], [2]]"
+
+
+@pytest.mark.prime
+async def test_verify_in_prime_symbolic_and_keyword_forms(sheet):
+    """Forms found in real worksheets: Prime keeps our encoding and only fills
+    in symbolic results, which come back in results[].symbolic."""
+    import os
+
+    import prime_check
+    if os.environ.get("MCDX_PRIME") != "1" or not prime_check.prime_available():
+        pytest.skip("set MCDX_PRIME=1 and install Mathcad Prime under Wine")
+    prev, ids = "25", {}
+    for text in ["s(t) := integral(t^2, t, 0, t) ->", "x^2 = 2 | solve x, float 3 ->", "h(t) := t^2 - 2",
+                 "root(h(t), t, 0, 3) =", "t.max := 4", "t.max * 2 =", "g(a, b) := a + b", "g(2, 3) ="]:
+        prev = (await call("add_math", path=sheet, math=text, after=prev)).structured_content["region_id"]
+        ids[text] = prev
+    result = (await call("verify_in_prime", path=sheet)).structured_content
+    assert result["changed_by_prime"] == []
+    results = {r["region_id"]: r for r in result["results"]}
+    integral = results[ids["s(t) := integral(t^2, t, 0, t) ->"]]
+    assert integral["symbolic"] and "t^3" in integral["symbolic"]
+    assert results[ids["x^2 = 2 | solve x, float 3 ->"]]["symbolic"] == "[[1.41], [-1.41]]"
+    assert results[ids["root(h(t), t, 0, 3) ="]]["value"].startswith("1.414")
+    assert results[ids["t.max * 2 ="]]["value"] == "8"
+    assert results[ids["g(2, 3) ="]]["value"] == "5"
