@@ -196,8 +196,27 @@ python -m pytest
 
 The tests use `5.57.mcdx` as a golden file: an unedited round trip must be byte-identical, an edit may only change the edited region, and every math region must survive MathML → text → MathML. Regions that don't yet are listed in `KNOWN_GAPS` in `tests/test_notation.py` as strict xfails, so fixing one forces its entry to be removed.
 
+## Checking in Mathcad Prime
+
+`prime_check.py` opens a file in a real Mathcad Prime (tested with Prime 12 under Wine on Linux) through Prime's automation API. Prime opens a temporary copy, recalculates it and saves it again. Prime has to be running, and the .NET 8 SDK is needed to build the small C# harness in `prime_harness/` (it is built automatically on first use).
+
+```python
+from prime_check import check_in_prime, math_by_region
+result = check_in_prime("edited.mcdx")        # PrimeResult(loaded, saved, error, stage, resaved_path, ...)
+math_by_region(result.resaved_path)           # region-id -> canonical math XML, layout ignored
+```
+
+The end-to-end tests are opt-in:
+
+```bash
+MCDX_PRIME=1 python -m pytest -m prime
+```
+
+Configuration lives in environment variables: `MCDX_WINE` (Wine binary, default `/opt/wine-cachyos/bin/wine`), `WINEPREFIX` (default `~/.local/share/wineprefixes/mathcad`) and `MCDX_PRIME_DIR`. When Prime re-saves a file it rewrites every part and re-lays out regions, so compare math content (`math_by_region`) against Prime's re-save of the original, not against the original bytes.
+
 ## Files
 
 - `mcdx_converter.py` — Main CLI tool (unpack / repack)
 - `math_notation.py` — Bidirectional MathML ↔ readable string converter
 - `mcdx_utils.py` — ZIP/OPC and XML helpers
+- `prime_check.py`, `prime_harness/` — end-to-end check in Mathcad Prime (Wine + automation API)

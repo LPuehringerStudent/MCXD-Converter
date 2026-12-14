@@ -18,7 +18,7 @@ mcdx stats 5.57.mcdx                 # notation coverage (--json)
 python -m pytest                                          # single test: python -m pytest tests/test_notation.py -k region-16
 ```
 
-No linter or build config. Tests use `5.57.mcdx` as the golden file (`tests/conftest.py` has `canonical()` = exclusive C14N for XML comparison). `tests/test_notation.py` round-trips every math region MathML → text → MathML; `KNOWN_GAPS` there are strict xfails, so when a notation fix makes one pass, remove its entry. Notation changes can also be checked directly:
+No linter or build config. Tests use `5.57.mcdx` as the golden file (`tests/conftest.py` has `canonical()` = exclusive C14N for XML comparison). `tests/test_notation.py` round-trips every math region MathML → text → MathML; `KNOWN_GAPS` there are strict xfails, so when a notation fix makes one pass, remove its entry. `tests/test_prime.py` (marker `prime`, opt-in via `MCDX_PRIME=1`) runs files through the user's real Prime 12 under Wine via `prime_check.check_in_prime` (C# harness in `prime_harness/`, automation API: Open → Synchronize → SaveAs → Close; attaches to the running Prime and takes about 2 s). Prime rewrites all parts and layout on save, so compare `math_by_region` of Prime's re-save of the original against Prime's re-save of ours. Notation changes can also be checked directly:
 
 ```bash
 python3 -c "from math_notation import string_to_mathml, mathml_to_string as m; print(m(string_to_mathml('f(x) := sqrt(x)')))"
