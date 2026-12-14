@@ -1,0 +1,147 @@
+"""Check .mcdx files in a real Mathcad Prime (under Wine) via its automation API.
+
+Prime opens a *temporary copy* of the file, recalculates it and saves it again.
+The result tells whether Prime accepted the file, and the re-saved copy shows
+how Prime normalizes what we wrote.
+
+Configuration (environment variables, all optional):
+  MCDX_WINE       Wine binary that runs Prime  (default /opt/wine-cachyos/bin/wine)
+  WINEPREFIX      Prime's Wine prefix          (default ~/.local/share/wineprefixes/mathcad)
+  MCDX_PRIME_DIR  Windows path of the Prime install dir
+                  (default C:\\Program Files\\PTC\\Mathcad Prime 12.0.0.1)
+
+The wrapper uses the Wine build that runs Prime, because two Wine builds
+cannot share one wineserver.
+"""
+
+import copy
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import zipfile
+from dataclasses import dataclass
+from typing import Dict, Optional
+
+from lxml import etree
+
+from mcdx_utils import WS_NS
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HARNESS_DIR = os.path.join(HERE, "prime_harness")
+HARNESS_DLL = os.path.join(HARNESS_DIR, "bin", "Release", "net8.0-windows", "PrimeCheck.dll")
+
+
+def _wine() -> str:
+    return os.environ.get("MCDX_WINE", "/opt/wine-cachyos/bin/wine")
+
+
+def _prefix() -> str:
+    return os.environ.get("WINEPREFIX", os.path.expanduser("~/.local/share/wineprefixes/mathcad"))
+
+
+def _dotnet_exe() -> str:
+    return os.path.join(_prefix(), "drive_c", "Program Files", "dotnet", "dotnet.exe")
+
+
+@dataclass
+class PrimeResult:
+    loaded: bool
+    saved: bool
+    error: Optional[str]
+    stage: str
+    resaved_path: Optional[str]
+    seconds: float
+    log: str
+
+
+def prime_available() -> bool:
+    """True if Wine, Prime's prefix and the .NET runtime in it are present."""
+    return os.path.exists(_wine()) and os.path.isdir(_prefix()) and os.path.exists(_dotnet_exe())
+
+
+def build_harness() -> str:
+    """Build the C# harness if needed; returns the DLL path."""
+    if not os.path.exists(HARNESS_DLL):
+        subprocess.run(
+            ["dotnet", "build", "-c", "Release", "-nologo", "-v", "q"],
+            cwd=HARNESS_DIR, check=True, capture_output=True, text=True,
+        )
+    return HARNESS_DLL
+
+
+def _env() -> dict:
+    env = dict(os.environ)
+    env["WINEPREFIX"] = _prefix()
+    env.setdefault("WINEDEBUG", "-all")
+    return env
+
+
+def _winepath(path: str) -> str:
+    winepath = os.path.join(os.path.dirname(_wine()), "winepath")
+    out = subprocess.run([winepath, "-w", path], env=_env(), capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def check_in_prime(mcdx_path: str, timeout: float = 900, keep_dir: Optional[str] = None) -> PrimeResult:
+    """Open a copy of ``mcdx_path`` in Prime, recalculate, save it as a new file.
+
+    The re-saved copy is written to ``keep_dir`` (or a fresh temp dir, which is
+    kept) and returned as ``resaved_path``.
+    """
+    dll = build_harness()
+    work = keep_dir or tempfile.mkdtemp(prefix="mcdx-prime-")
+    os.makedirs(work, exist_ok=True)
+    src = os.path.join(work, "input.mcdx")
+    dst = os.path.join(work, "prime-resaved.mcdx")
+    shutil.copyfile(mcdx_path, src)
+    if os.path.exists(dst):
+        os.remove(dst)
+
+    cmd = [_wine(), _dotnet_exe(), _winepath(dll), _winepath(src), _winepath(dst)]
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(cmd, env=_env(), capture_output=True, text=True, timeout=timeout)
+        log = proc.stdout + proc.stderr
+    except subprocess.TimeoutExpired as e:
+        log = f"timeout after {timeout}s\n{e.stdout or ''}{e.stderr or ''}"
+        return PrimeResult(False, False, "timeout", "timeout", None, time.monotonic() - start, log)
+    seconds = time.monotonic() - start
+
+    report = None
+    for line in reversed(log.splitlines()):
+        line = line.strip()
+        start_json = line.find("{")
+        if start_json != -1 and line.endswith("}"):
+            try:
+                report = json.loads(line[start_json:])
+                break
+            except json.JSONDecodeError:
+                continue
+    if report is None:
+        return PrimeResult(False, False, "no result from harness", "harness", None, seconds, log)
+    resaved = dst if os.path.exists(dst) else None
+    return PrimeResult(
+        bool(report.get("loaded")), bool(report.get("saved")), report.get("error"),
+        report.get("stage", ""), resaved, seconds, log,
+    )
+
+
+def math_by_region(mcdx_path: str) -> Dict[str, bytes]:
+    """Canonical XML of each region's math content, by region-id.
+
+    Layout attributes and ids that Prime regenerates are left out, so two files
+    with the same math compare equal even if Prime re-laid them out.
+    """
+    with zipfile.ZipFile(mcdx_path) as z:
+        root = etree.fromstring(z.read("mathcad/worksheet.xml"))
+    result = {}
+    for region in root.iter(f"{{{WS_NS}}}region"):
+        math = region.find(f"{{{WS_NS}}}math")
+        if math is not None and len(math):
+            result[region.get("region-id")] = etree.tostring(
+                copy.deepcopy(math[0]), method="c14n", exclusive=True
+            )
+    return result

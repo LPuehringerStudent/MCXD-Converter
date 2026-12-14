@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 .idea/
 .serena/
+prime_harness/bin/
+prime_harness/obj/
