@@ -182,6 +182,35 @@ def _original_part(rtype: str, data: Dict[str, Any], orig: Optional[etree._Eleme
     return _decode_original(data)
 
 
+def _label_defined_ids(math: etree._Element) -> None:
+    """Give identifiers being defined Prime's default label, ``labels="*"``.
+
+    That is what Prime 12 writes for a new definition: the defined name, a
+    function's name and parameters, and an indexed variable's base. Ids that
+    already carry labels (taken over from the original) are left alone.
+    """
+    if math.tag != f"{{{MATH_NS}}}define" or not len(math):
+        return
+    lhs = math[0]
+    tag = etree.QName(lhs).localname
+    if tag == "id":
+        ids = [lhs]
+    elif tag == "function":
+        ids = list(lhs.iter(f"{{{MATH_NS}}}id"))
+    elif tag == "apply" and len(lhs) > 1 and etree.QName(lhs[0]).localname == "indexer" \
+            and etree.QName(lhs[1]).localname == "id":
+        ids = [lhs[1]]
+    else:
+        ids = []
+    for el in ids:
+        if "labels" not in el.attrib:
+            attrs = list(el.attrib.items())
+            el.attrib.clear()
+            el.set("labels", "*")  # Prime writes labels before xml:space
+            for k, v in attrs:
+                el.set(k, v)
+
+
 def math_from_string(
     math_str: str, math_tag: str = "", original: Optional[etree._Element] = None
 ) -> etree._Element:
@@ -193,6 +222,7 @@ def math_from_string(
     math_inner = string_to_mathml(math_str)
     if original is not None:
         transfer_id_attributes(math_inner, original)
+    _label_defined_ids(math_inner)
     # Wrap eval regions that contain simple expressions
     if math_tag == "eval" and math_inner.tag != f"{{{MATH_NS}}}eval":
         eval_el = etree.Element(f"{{{MATH_NS}}}eval")
