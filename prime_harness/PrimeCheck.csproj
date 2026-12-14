@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <RollForward>LatestMinor</RollForward>
+    <!-- The .NET runtime in the Wine prefix cannot load ICU; without this the
+         harness dies ("Could not load ICU data") as soon as an exception
+         message needs formatting, e.g. when Prime rejects a file. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <PropertyGroup>
+    <!-- Override with -p:PrimeDir=... if Prime is installed elsewhere -->
+    <PrimeDir Condition="'$(PrimeDir)' == ''">$(HOME)/.local/share/wineprefixes/mathcad/drive_c/Program Files/PTC/Mathcad Prime 12.0.0.1</PrimeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Ptc.MathcadPrime.Automation">
+      <HintPath>$(PrimeDir)/Ptc.MathcadPrime.Automation.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

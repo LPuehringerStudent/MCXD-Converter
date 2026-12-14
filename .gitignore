@@ -1,5 +1,10 @@
+# Prime harness build output
+prime_harness/bin/
+prime_harness/obj/
 __pycache__/
 *.py[cod]
 .venv/
 .idea/
 .serena/
+*.egg-info/
+build/

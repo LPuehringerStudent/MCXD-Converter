@@ -10,12 +10,15 @@ Converts Mathcad Prime `.mcdx` worksheets (ZIP/OPC package with XML math) into a
 
 ```bash
 source .venv/bin/activate && pip install -r requirements-dev.txt
-python3 mcdx_converter.py unpack 5.57.mcdx /tmp/out/      # -> /tmp/out/worksheet.yaml + /tmp/out/assets/
-python3 mcdx_converter.py repack /tmp/out/ /tmp/out.mcdx  # --allow-fallback: keep original math on parse errors
+pip install -e .                                           # installs the `mcdx` command
+mcdx unpack 5.57.mcdx /tmp/out/      # -> /tmp/out/worksheet.yaml + /tmp/out/assets/
+mcdx repack /tmp/out/ /tmp/out.mcdx  # --allow-fallback: keep original math on parse errors
+mcdx show 5.57.mcdx                  # one line per region; also a git textconv
+mcdx stats 5.57.mcdx                 # notation coverage (--json)
 python -m pytest                                          # single test: python -m pytest tests/test_notation.py -k region-16
 ```
 
-No linter or build config. Tests use `5.57.mcdx` as the golden file (`tests/conftest.py` has `canonical()` = exclusive C14N for XML comparison). `tests/test_notation.py` round-trips every math region MathML → text → MathML; `KNOWN_GAPS` there are strict xfails, so when a notation fix makes one pass, remove its entry. Notation changes can also be checked directly:
+No linter or build config. Tests use `5.57.mcdx` as the golden file (`tests/conftest.py` has `canonical()` = exclusive C14N for XML comparison). `tests/test_notation.py` round-trips every math region MathML → text → MathML; `KNOWN_GAPS` there are strict xfails, so when a notation fix makes one pass, remove its entry. `tests/test_prime.py` (marker `prime`, opt-in via `MCDX_PRIME=1`) runs files through the user's real Prime 12 under Wine via `prime_check.check_in_prime` (C# harness in `prime_harness/`, automation API: Open → Synchronize → SaveAs → Close; attaches to the running Prime and takes about 2 s). Prime rewrites all parts and layout on save, so compare `math_by_region` of Prime's re-save of the original against Prime's re-save of ours. Notation changes can also be checked directly:
 
 ```bash
 python3 -c "from math_notation import string_to_mathml, mathml_to_string as m; print(m(string_to_mathml('f(x) := sqrt(x)')))"
@@ -26,13 +29,18 @@ python3 -c "from math_notation import string_to_mathml, mathml_to_string as m; p
 Three modules, flat layout:
 
 - `mcdx_utils.py` — Mathcad/OPC namespace map (`NS`, `WORKSHEET_NSMAP`, `MATH_NS`, `WS_NS`, `XAML_NS`), XML parse/serialize, ZIP extract/create.
-- `mcdx_converter.py` — CLI (`unpack`/`repack`). Unpack extracts the whole ZIP into `assets/`, then reads only `mathcad/worksheet.xml` and turns each `<region>` into a YAML dict via `_region_to_dict` (types: `math`, `text`, `plot`, `unknown`). Repack rebuilds `worksheet.xml` from YAML via `_dict_to_region`, copies `assets/` verbatim and overwrites `mathcad/worksheet.xml` in the copy. Everything else in the package (results, settings, XAML FlowDocuments, rels) passes through untouched.
+- `mcdx_regions.py` — region-level XML logic: `region_to_dict` (region → YAML dict), `dict_to_region` (dict → region, verbatim where unedited), `math_from_string`, `RepackError`, `worksheet_root` (namespace-safe root builder).
+- `mcdx_worksheet.py` — `Worksheet`: in-memory read/edit API (`open`, `regions`, `set_math`, `set_text`, `add_math`, `delete`, `save`). Holds ZIP entries in original order; unedited save returns the original bytes; per-region first-seen math kept in `_originals` for label transfer.
+- `mcdx_xaml.py` — text of text regions. Prime keeps it in `mathcad/xaml/*.XamlPackage` (linked via `item-idref` → `worksheet.xml.rels`); the worksheet `FlowDocument` is an empty placeholder. Prime 12 uses the placeholder if it has content, so edits go there; reads need the package (`text_lookup`).
+- `mcdx_cli.py` — the `mcdx` command (`unpack`, `repack`, `show`, `stats`); `mcdx_converter.main` delegates to it.
+- `mcdx_mcp.py` — MCP server (`mcdx-mcp`, MCP Python SDK v2: `MCPServer`, `ToolError`; tools return `TypedDict`s so clients get structured output). Sessions: module-level `SESSIONS` dict keyed by absolute path. Tests drive it in-process with `mcp.Client(mcdx_mcp.server)` (anyio). `verify_in_prime` is registered only if `prime_check` imports; it compares math regions by document position because Prime renumbers region ids on save, and labels each difference `math` or `attributes`.
+- `mcdx_converter.py` — `unpack`/`repack` implementation (YAML ↔ package). Unpack extracts the whole ZIP into `assets/`, then reads only `mathcad/worksheet.xml` and turns each `<region>` into a YAML dict via `region_to_dict` (types: `math`, `text`, `plot`, `unknown`). Repack rebuilds `worksheet.xml` from YAML via `dict_to_region`, copies `assets/` verbatim and overwrites `mathcad/worksheet.xml` in the copy. Everything else in the package (results, settings, XAML FlowDocuments, rels) passes through untouched.
 - `math_notation.py` — bidirectional Mathcad MathML (`ml:` namespace) ↔ text notation, built around a dataclass AST (`Define`, `SymEval`, `Apply`, `Command`, `Eval`, …):
   - MathML → AST: `mathml_to_ast`; AST → string: `_ast_to_string` (driven by `PRECEDENCE` / `INFIX_OPS` and `_paren_if_needed`).
   - string → AST: regex `tokenize` + recursive-descent `Parser` (`parse_assign` → `parse_arrow` → `parse_pipe` → `parse_equal` → add/mul/power/unary/postfix/primary); AST → MathML: `_ast_to_mathml`.
   - Public entry points: `mathml_to_string`, `string_to_mathml`.
 
-**Repack fidelity:** repack uses the unpacked `assets/mathcad/worksheet.xml` as the reference. A region whose YAML matches `_region_to_dict(original)` (ignoring `original_xml`) is copied verbatim; in an edited region, parts that weren't edited (math string, text) are still taken from the original. If nothing changed, worksheet.xml is not rewritten at all (byte-identical). Edited math goes through `math_from_string`, which also copies `ml:id` attributes (`labels`, …) from the original via `transfer_id_attributes`, matching ids by name and occurrence. An unparseable edited string is a `RepackError` (exit 1, nothing written) unless `--allow-fallback`. The YAML `original_xml` (base64) is only the fallback when there is no matching region in assets. Unsupported constructs (programming blocks, units, plots) survive untouched as long as they aren't edited.
+**Repack fidelity:** repack uses the unpacked `assets/mathcad/worksheet.xml` as the reference. A region whose YAML matches `region_to_dict(original)` (ignoring `original_xml`) is copied verbatim; in an edited region, parts that weren't edited (math string, text) are still taken from the original. If nothing changed, worksheet.xml is not rewritten at all (byte-identical). Edited math goes through `math_from_string`, which also copies `ml:id` attributes (`labels`, …) from the original via `transfer_id_attributes`, matching ids by name and occurrence. An unparseable edited string is a `RepackError` (exit 1, nothing written) unless `--allow-fallback`. The YAML `original_xml` (base64) is only the fallback when there is no matching region in assets. Unsupported constructs (programming blocks, units, plots) survive untouched as long as they aren't edited.
 
 **Nested regions:** inline math inside text lives at `region/text/regions/region`. Unpack lists every region flat (`.//region`, document order) and marks nested ones with `parent_region_id` (informational). Repack puts only top-level regions into `<regions>`; nested ones stay inside their parent's copy and edited ones are swapped in by region-id.
 
