@@ -139,6 +139,37 @@ python3 mcdx_converter.py repack my_sheet_edit/ my_sheet_modified.mcdx
 - `result.xml` (cached calculation results) is preserved as-is. Mathcad Prime will recalculate the sheet if the cached results are stale.
 - Editing a math region rebuilds it from the text notation. Some constructs come back as an equivalent but differently encoded expression (for example `2π` as an explicit multiplication); `tests/test_notation.py` lists the known gaps.
 
+## MCP server
+
+`mcdx-mcp` lets an MCP client (Claude Code, Claude Desktop, …) open, read, edit and save worksheets.
+
+```bash
+pip install -e ".[mcp]"
+claude mcp add mcdx -- "$(pwd)/.venv/bin/mcdx-mcp"      # Claude Code
+```
+
+Or in an MCP config file:
+
+```json
+{ "mcpServers": { "mcdx": { "command": "/path/to/MCXD-Converter/.venv/bin/mcdx-mcp" } } }
+```
+
+| Tool | What it does |
+|------|--------------|
+| `open_worksheet(path)` | open a `.mcdx` (absolute path) |
+| `list_regions(path)` | id, type, parent (for inline math) and content of every region |
+| `read_region(path, region_id)` | all fields of one region |
+| `edit_math(path, region_id, math)` | replace an expression; fails cleanly if it doesn't parse |
+| `edit_text(path, region_id, text)` | replace a text region's text |
+| `add_math(path, math, after?)` | add a math region below another (or at the end) |
+| `delete_region(path, region_id)` | delete a region |
+| `check_math(math)` | validate an expression without touching a file |
+| `notation_help()` | the notation table |
+| `save_worksheet(path, out_path?, overwrite?)` | write to disk; replacing a file needs `overwrite=true` |
+| `close_worksheet(path, discard?)` | forget a worksheet; refuses unsaved edits unless `discard=true` |
+
+Edits stay in memory until `save_worksheet`. Errors (bad math, unknown region, existing file) come back as tool errors the model can read and correct.
+
 ## Python API
 
 ```python

@@ -1,0 +1,121 @@
+"""Tests for the MCP server (mcdx_mcp), driven in-process through mcp.Client."""
+
+import shutil
+
+import pytest
+
+pytest.importorskip("mcp")
+
+from mcp import Client  # noqa: E402
+
+import mcdx_mcp  # noqa: E402
+from conftest import SAMPLE  # noqa: E402
+from mcdx_worksheet import Worksheet  # noqa: E402
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def sheet(tmp_path):
+    path = tmp_path / "sheet.mcdx"
+    shutil.copyfile(SAMPLE, path)
+    mcdx_mcp.SESSIONS.clear()
+    return str(path)
+
+
+async def call(name, **args):
+    async with Client(mcdx_mcp.server) as client:
+        return await client.call_tool(name, args)
+
+
+def _error_text(result):
+    return " ".join(getattr(c, "text", "") for c in result.content)
+
+
+async def test_tools_are_listed():
+    async with Client(mcdx_mcp.server) as client:
+        names = {t.name for t in (await client.list_tools()).tools}
+    assert {"open_worksheet", "list_regions", "read_region", "edit_math", "edit_text", "add_math",
+            "delete_region", "check_math", "notation_help", "save_worksheet", "close_worksheet"} <= names
+
+
+async def test_open_list_read(sheet):
+    opened = await call("open_worksheet", path=sheet)
+    assert opened.structured_content["regions"] == 27
+    listed = (await call("list_regions", path=sheet)).structured_content["regions"]
+    assert {"id": "11", "type": "math", "parent_id": None, "content": "N := [[33.18], [0]]"} in listed
+    assert {"id": "15", "type": "math", "parent_id": "14",
+            "content": "f''(0) -> -sqrt(2) / (2 * sqrt(π))"} in listed
+    region = (await call("read_region", path=sheet, region_id="0")).structured_content
+    assert region["text"] == "5.57"
+
+
+async def test_edit_and_save_roundtrip(sheet, tmp_path):
+    assert not (await call("edit_math", path=sheet, region_id="11", math="N := [[1], [2]]")).is_error
+    added = (await call("add_math", path=sheet, math="z := 5", after="11")).structured_content
+    out = str(tmp_path / "out.mcdx")
+    saved = (await call("save_worksheet", path=sheet, out_path=out)).structured_content
+    assert saved["saved_to"] == out
+    ws = Worksheet.open(out)
+    assert ws.region("11")["math_string"] == "N := [[1], [2]]"
+    assert ws.region(added["region_id"])["math_string"] == "z := 5"
+
+
+async def test_save_without_overwrite_refuses(sheet):
+    await call("edit_math", path=sheet, region_id="11", math="N := [[1], [2]]")
+    result = await call("save_worksheet", path=sheet)
+    assert result.is_error and "overwrite" in _error_text(result)
+    assert not (await call("save_worksheet", path=sheet, overwrite=True)).is_error
+    assert Worksheet.open(sheet).region("11")["math_string"] == "N := [[1], [2]]"
+
+
+async def test_bad_math_returns_tool_error(sheet):
+    result = await call("edit_math", path=sheet, region_id="11", math="N := ((")
+    assert result.is_error and "cannot parse" in _error_text(result)
+
+
+async def test_unknown_region_tool_error(sheet):
+    result = await call("read_region", path=sheet, region_id="999")
+    assert result.is_error and "999" in _error_text(result)
+
+
+async def test_missing_file_tool_error(tmp_path):
+    result = await call("open_worksheet", path=str(tmp_path / "nope.mcdx"))
+    assert result.is_error
+
+
+async def test_check_math():
+    ok = (await call("check_math", math="f(x) := x^2 + 1")).structured_content
+    assert ok == {"ok": True, "error": None, "normalized": "f(x) := x^2 + 1"}
+    bad = (await call("check_math", math="f(x) := ((")).structured_content
+    assert bad["ok"] is False and bad["error"]
+
+
+async def test_close_refuses_unsaved_changes(sheet):
+    await call("edit_math", path=sheet, region_id="11", math="N := [[1], [2]]")
+    result = await call("close_worksheet", path=sheet)
+    assert result.is_error and "unsaved" in _error_text(result)
+    assert not (await call("close_worksheet", path=sheet, discard=True)).is_error
+    # reopened from disk: the discarded edit is gone
+    region = (await call("read_region", path=sheet, region_id="11")).structured_content
+    assert region["math_string"] == "N := [[33.18], [0]]"
+
+
+async def test_stdio_server_answers(sheet):
+    """The installed mcdx-mcp command speaks MCP over stdio."""
+    import os
+    import sys
+
+    from mcp import StdioServerParameters
+
+    exe = os.path.join(os.path.dirname(sys.executable), "mcdx-mcp")
+    if not os.path.exists(exe):
+        pytest.skip("mcdx-mcp not installed (pip install -e .[mcp])")
+    async with Client(StdioServerParameters(command=exe)) as client:
+        result = await client.call_tool("list_regions", {"path": sheet})
+    assert len(result.structured_content["regions"]) == 27
