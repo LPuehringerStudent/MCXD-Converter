@@ -80,9 +80,22 @@ def _env() -> dict:
 
 
 def _winepath(path: str) -> str:
+    """Windows path for a Linux path inside Prime's prefix.
+
+    Uses the prefix's Z: drive when it maps to "/" (Wine's default), and
+    winepath otherwise; winepath itself occasionally segfaults, so it is
+    retried once.
+    """
+    path = os.path.abspath(path)
+    z_drive = os.path.join(_prefix(), "dosdevices", "z:")
+    if os.path.islink(z_drive) and os.path.realpath(z_drive) == "/":
+        return "Z:" + path.replace("/", "\\")
     winepath = os.path.join(os.path.dirname(_wine()), "winepath")
-    out = subprocess.run([winepath, "-w", path], env=_env(), capture_output=True, text=True, check=True)
-    return out.stdout.strip()
+    for attempt in range(2):
+        out = subprocess.run([winepath, "-w", path], env=_env(), capture_output=True, text=True)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    raise RuntimeError(f"winepath failed for {path}: {out.stderr.strip()}")
 
 
 def check_in_prime(mcdx_path: str, timeout: float = 900, keep_dir: Optional[str] = None) -> PrimeResult:
