@@ -92,7 +92,8 @@ def _winepath(path: str) -> str:
         return "Z:" + path.replace("/", "\\")
     winepath = os.path.join(os.path.dirname(_wine()), "winepath")
     for attempt in range(2):
-        out = subprocess.run([winepath, "-w", path], env=_env(), capture_output=True, text=True)
+        out = subprocess.run([winepath, "-w", path], env=_env(), stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True)
         if out.returncode == 0 and out.stdout.strip():
             return out.stdout.strip()
     raise RuntimeError(f"winepath failed for {path}: {out.stderr.strip()}")
@@ -130,11 +131,13 @@ def check_in_prime(mcdx_path: str, timeout: float = 900, keep_dir: Optional[str]
     start = time.monotonic()
     log = ""
     report = None
-    # The harness process occasionally dies before printing anything when it
-    # starts right after another Wine process; one retry covers that.
+    # stdin is /dev/null: Wine segfaults at startup when it inherits a pipe as
+    # stdin (e.g. inside an MCP server or a heredoc-fed script). One retry
+    # covers any other transient start-up failure.
     for attempt in range(2):
         try:
-            proc = subprocess.run(cmd, env=_env(), capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run(cmd, env=_env(), stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             log += f"timeout after {timeout}s\n{e.stdout or ''}{e.stderr or ''}"
             return PrimeResult(False, False, "timeout", "timeout", None, time.monotonic() - start, log)
