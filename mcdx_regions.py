@@ -11,12 +11,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from lxml import etree
 
 from mcdx_utils import MATH_NS, WS_NS, XAML_NS, WORKSHEET_NSMAP, parse_xml, to_xml_bytes
+from mcdx_xaml import flowdocument_text
 from math_notation import mathml_to_string, string_to_mathml, transfer_id_attributes
 
 
 def _get_text_from_xaml(elem: etree._Element) -> str:
-    """Extract plain text from a XAML FlowDocument element."""
-    return "".join(elem.itertext())
+    """Extract plain text from a XAML FlowDocument element (one line per paragraph)."""
+    return flowdocument_text(elem)
 
 
 def _make_xaml_flowdoc(text: str, attrs: Optional[Dict[str, str]] = None) -> etree._Element:
@@ -27,8 +28,8 @@ def _make_xaml_flowdoc(text: str, attrs: Optional[Dict[str, str]] = None) -> etr
         for k, v in attrs.items():
             fd.set(k, v)
     if text:
-        para = etree.SubElement(fd, f"{{{XAML_NS}}}Paragraph")
-        para.text = text
+        for line in text.split("\n"):
+            etree.SubElement(fd, f"{{{XAML_NS}}}Paragraph").text = line
     return fd
 
 

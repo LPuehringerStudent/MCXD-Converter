@@ -143,6 +143,42 @@ class Worksheet:
         inline math inside a text region, the new region goes after that text
         region, at the top level.
         """
+        math_inner = self._parse(text, "", None)
+        region = self._new_region(after)
+        etree.SubElement(region, _ws("math")).append(math_inner)
+        return region.get("region-id")
+
+    def add_text(self, text: str, after: Optional[str] = None, like: Optional[str] = None) -> str:
+        """Add a text region (one paragraph per line) and return its id.
+
+        Placed like :meth:`add_math`. ``like`` is the id of a text region whose
+        formatting (font, colours, width, text block) the new one copies;
+        without it the text gets Prime's default formatting.
+        """
+        text_attrs: Dict[str, str] = {}
+        fd_attrs: Optional[Dict[str, str]] = None
+        width = left = None
+        if like is not None:
+            model = self._find(like)
+            model_text = model.find(_ws("text"))
+            if model_text is None:
+                raise ValueError(f"region {like} is not a text region")
+            fd = model_text.find(f"{{{XAML_NS}}}FlowDocument")
+            fd_attrs = dict(fd.attrib) if fd is not None else None
+            if model_text.get("is-text-block"):
+                text_attrs["is-text-block"] = model_text.get("is-text-block")
+            width, left = model.get("width"), model.get("left")
+        region = self._new_region(after, width=width, left=left)
+        text_el = etree.SubElement(region, _ws("text"))
+        for key, value in text_attrs.items():
+            text_el.set(key, value)
+        text_el.append(_make_xaml_flowdoc(text, fd_attrs))
+        return region.get("region-id")
+
+    def _new_region(self, after: Optional[str], width: Optional[str] = None,
+                    left: Optional[str] = None) -> etree._Element:
+        """An empty top-level region with a fresh id, inserted below ``after``
+        (or the last region); nested ``after`` resolves to its top-level parent."""
         regions_el = self._root.find(_ws("regions"))
         if regions_el is None:
             regions_el = etree.SubElement(self._root, _ws("regions"))
@@ -153,20 +189,20 @@ class Worksheet:
         else:
             anchor = regions_el[-1] if len(regions_el) else None
 
-        math_inner = self._parse(text, "", None)
         new_id = str(self._max_id + 1)
         region = etree.Element(_ws("region"))
         region.set("region-id", new_id)
         if anchor is not None:
             top = float(anchor.get("top", "0")) + float(anchor.get("actualHeight", "0")) + NEW_REGION_GAP
-            left = anchor.get("left", "0")
+            left = left or anchor.get("left", "0")
         else:
-            top, left = 0.0, "0"
-        region.set("actualWidth", NEW_REGION_WIDTH)
+            top, left = 0.0, left or "0"
+        if width is not None:
+            region.set("width", width)
+        region.set("actualWidth", width or NEW_REGION_WIDTH)
         region.set("actualHeight", NEW_REGION_HEIGHT)
         region.set("top", repr(top))
         region.set("left", left)
-        etree.SubElement(region, _ws("math")).append(math_inner)
 
         if anchor is not None:
             anchor.addnext(region)
@@ -174,7 +210,7 @@ class Worksheet:
             regions_el.append(region)
         self._max_id += 1
         self._touch()
-        return new_id
+        return region
 
     def delete(self, rid: str) -> None:
         """Delete a region (and any regions nested inside it).
@@ -219,10 +255,11 @@ class Worksheet:
         return buf.getvalue()
 
     def save(self, out_path: Optional[str] = None, overwrite: bool = False) -> str:
-        """Write the worksheet to ``out_path`` (default: the file it was opened from).
+        """Write the worksheet to ``out_path`` (default: its current path).
 
-        Writing over an existing file, the source included, needs
-        ``overwrite=True``. Returns the path written.
+        Like "Save As", saving to another path makes that the worksheet's path,
+        so later saves never go back to the source. Writing over an existing
+        file, the source included, needs ``overwrite=True``. Returns the path written.
         """
         target = out_path or self.path
         if os.path.exists(target) and not overwrite:
@@ -245,5 +282,6 @@ class Worksheet:
             if os.path.exists(tmp):
                 os.remove(tmp)
             raise
+        self.path = target
         self.dirty = False
         return target

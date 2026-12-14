@@ -21,6 +21,7 @@ from mcp.types import ToolAnnotations
 from lxml import etree
 
 from mcdx_regions import RepackError
+from mcdx_results import results_by_region
 from mcdx_schema import SchemaUnavailable, validate_package
 from mcdx_utils import WS_NS
 from mcdx_worksheet import Worksheet
@@ -28,7 +29,9 @@ from math_notation import mathml_to_string, string_to_mathml
 
 INSTRUCTIONS = """\
 Edit Mathcad Prime worksheets (.mcdx). Workflow: open_worksheet -> list_regions ->
-read_region / edit_math / edit_text / add_math / delete_region -> save_worksheet.
+read_region / edit_math / edit_text / add_math / add_text / delete_region -> save_worksheet.
+verify_in_prime calculates the worksheet in Mathcad Prime and returns the values of
+"=" evaluations and Prime's error messages.
 validate_worksheet checks the current state against Mathcad Prime's own XML schemas
 (save_worksheet does too and reports schema_issues).
 Math is written in a text notation (call notation_help); check_math validates a
@@ -43,6 +46,7 @@ NOTATION_HELP = """\
 | `H := [[a, b], [c, d]]` | Matrix (rows of columns) |
 | `W[i] := expr` | Indexed variable definition |
 | `expr = ` / `x = 3` | Evaluation / equality |
+| `y := expr =` | Definition that also shows its value |
 | `expr -> result` | Symbolic evaluation |
 | `expr \\| solve x -> result` | Symbolic evaluation with keyword |
 | `derivative(f(x), x)`, `derivative(f(x), x, 2)` | Derivatives |
@@ -139,12 +143,21 @@ class PrimeChange(TypedDict):
     prime: str
 
 
+class CalcResult(TypedDict):
+    region_id: str
+    math: str
+    value: Optional[str]  # what Prime shows after "=", in the text notation
+    error: Optional[str]  # Prime's error message for this region
+
+
 class PrimeVerification(TypedDict):
     loaded: bool
     error: Optional[str]
     seconds: float
-    regions_checked: int
+    math_regions_checked: int
     changed_by_prime: List[PrimeChange]
+    results: List[CalcResult]
+    pending: int  # results Prime had not finished calculating (0 normally)
 
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
@@ -226,8 +239,9 @@ def edit_math(path: str, region_id: str, math: str) -> Edited:
 
 @server.tool(annotations=EDIT)
 def edit_text(path: str, region_id: str, text: str) -> Edited:
-    """Replace a text region's text (becomes plain text in the region's font).
-    Inline math inside the region is kept."""
+    """Replace a text region's text, one paragraph per line. The region's font,
+    size and colours are kept; inline formatting (bold words etc.) is not. Inline
+    math inside the region is kept."""
     ws = _sheet(path)
     _run(ws.set_text, region_id, text)
     return {"region": _summary(ws.region(region_id)), "dirty": ws.dirty}
@@ -238,6 +252,17 @@ def add_math(path: str, math: str, after: Optional[str] = None) -> Added:
     """Add a math region below region ``after`` (default: at the end). Returns its id."""
     ws = _sheet(path)
     rid = _run(ws.add_math, math, after)
+    return {"region_id": rid, "region": _summary(ws.region(rid)), "dirty": ws.dirty}
+
+
+@server.tool(annotations=EDIT)
+def add_text(path: str, text: str, after: Optional[str] = None, like: Optional[str] = None) -> Added:
+    """Add a text region below region ``after`` (default: at the end); one paragraph
+    per line. ``like``: id of a text region whose formatting and left edge to copy
+    (e.g. an existing section heading); otherwise Prime's default text style.
+    Prime sizes regions itself when it opens the file. Returns its id."""
+    ws = _sheet(path)
+    rid = _run(ws.add_text, text, after, like)
     return {"region_id": rid, "region": _summary(ws.region(rid)), "dirty": ws.dirty}
 
 
@@ -270,10 +295,17 @@ def notation_help() -> str:
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
 def save_worksheet(path: str, out_path: Optional[str] = None, overwrite: bool = False) -> Saved:
     """Write the worksheet to ``out_path`` (default: back to ``path``).
-    Replacing an existing file, including the original, needs overwrite=true."""
+    Replacing an existing file, including the original, needs overwrite=true.
+    Like "Save As": after saving to ``out_path`` the worksheet is open under
+    ``out_path``, and ``path`` refers to the file on disk again (unchanged)."""
     ws = _sheet(path)
     target = _key(out_path) if out_path else None
+    if target is not None and target != _key(path) and target in SESSIONS and SESSIONS[target].dirty:
+        raise ToolError(f"{target} is open with unsaved changes; save or close it first")
     saved = _run(ws.save, target, overwrite)
+    if saved != _key(path):
+        SESSIONS.pop(_key(path), None)
+        SESSIONS[saved] = ws
     try:
         issues: Optional[List[str]] = [str(i) for i in validate_package(saved)]
     except SchemaUnavailable:
@@ -333,42 +365,64 @@ def _bytes_io(data: bytes):
 
 
 def _c14n(elem) -> bytes:
-    return etree.tostring(copy.deepcopy(elem), method="c14n", exclusive=True)
+    """Canonical XML for comparing our math with Prime's. Labels Prime marks as
+    contextual (references to defined names, built-in constants) are dropped:
+    Prime recomputes them on every calculation."""
+    elem = copy.deepcopy(elem)
+    for ident in elem.iter("{http://schemas.mathsoft.com/math50}id"):
+        if ident.get("label-is-contextual") == "true":
+            ident.attrib.pop("label-is-contextual")
+            ident.attrib.pop("labels", None)
+    return etree.tostring(elem, method="c14n", exclusive=True)
 
 
 if prime_check is not None:
     @server.tool(annotations=READ_ONLY)
     def verify_in_prime(path: str) -> PrimeVerification:
-        """Open the worksheet as it is now (unsaved edits included) in Mathcad Prime,
-        recalculate it and save a copy. Reports whether Prime accepted it and which
-        math regions Prime re-encoded differently from what we wrote. Needs Mathcad
-        Prime (under Wine) running; takes a few seconds. Nothing is written to ``path``."""
+        """Calculate the worksheet as it is now (unsaved edits included) in Mathcad
+        Prime and return what Prime computed: ``results`` has the value (or Prime's
+        error message) of every math region that shows one, e.g. ``x =``.
+        Also reports whether Prime accepted the file and ``changed_by_prime``:
+        math regions Prime re-encoded differently from what we wrote ("math": reads
+        differently, "attributes": same math). Text and plot regions are not compared.
+        Needs Mathcad Prime (under Wine) running; takes a few seconds. Nothing is
+        written to ``path``."""
         if not prime_check.prime_available():
             raise ToolError("Mathcad Prime is not available (see prime_check.py for configuration)")
         ws = _sheet(path)
         data = ws.to_bytes()
+        changes: List[PrimeChange] = []
+        results: List[CalcResult] = []
+        checked = 0
         with tempfile.TemporaryDirectory(prefix="mcdx-verify-") as tmp:
             ours = os.path.join(tmp, "worksheet.mcdx")
             with open(ours, "wb") as f:
                 f.write(data)
             result = prime_check.check_in_prime(ours, keep_dir=os.path.join(tmp, "prime"))
-            changes: List[PrimeChange] = []
-            checked = 0
             if result.loaded and result.resaved_path:
                 with open(result.resaved_path, "rb") as f:
-                    theirs = _math_in_order(f.read())
+                    prime_data = f.read()
+                theirs = _math_in_order(prime_data)
                 mine = _math_in_order(data)
                 checked = len(mine)
                 if len(theirs) != len(mine):
                     changes.append({"region_id": "*", "kind": "math", "ours": f"{len(mine)} math regions",
                                     "prime": f"{len(theirs)} math regions"})
-                for (rid, a), (_, b) in zip(mine, theirs):
+                calculated = results_by_region(prime_data)
+                # Prime renumbers regions on save: map its ids back to ours by position.
+                for (rid, a), (prime_rid, b) in zip(mine, theirs):
+                    ours_text = mathml_to_string(a)
                     if _c14n(a) != _c14n(b):
-                        ours_text, prime_text = mathml_to_string(a), mathml_to_string(b)
+                        prime_text = mathml_to_string(b)
                         kind = "attributes" if ours_text == prime_text else "math"
                         changes.append({"region_id": rid, "kind": kind, "ours": ours_text, "prime": prime_text})
+                    calc = calculated.get(prime_rid)
+                    if calc is not None and (calc.value is not None or calc.error is not None):
+                        results.append({"region_id": rid, "math": ours_text,
+                                        "value": calc.value, "error": calc.error})
         return {"loaded": result.loaded, "error": result.error, "seconds": round(result.seconds, 1),
-                "regions_checked": checked, "changed_by_prime": changes}
+                "math_regions_checked": checked, "changed_by_prime": changes, "results": results,
+                "pending": result.pending}
 
 
 def main() -> None:

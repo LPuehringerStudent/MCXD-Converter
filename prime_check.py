@@ -55,6 +55,7 @@ class PrimeResult:
     resaved_path: Optional[str]
     seconds: float
     log: str
+    pending: int = 0  # results Prime still hadn't calculated when the copy was kept
 
 
 def prime_available() -> bool:
@@ -152,7 +153,7 @@ def check_in_prime(mcdx_path: str, timeout: float = 900, keep_dir: Optional[str]
     resaved = dst if os.path.exists(dst) else None
     return PrimeResult(
         bool(report.get("loaded")), bool(report.get("saved")), report.get("error"),
-        report.get("stage", ""), resaved, seconds, log,
+        report.get("stage", ""), resaved, seconds, log, int(report.get("pending") or 0),
     )
 
 

@@ -230,3 +230,53 @@ def test_edit_keeps_original_labels_and_labels_new_names(tmp_path):
     ws2 = Worksheet.open(SAMPLE)
     ws2.set_math("11", "N := [[1], [0]]")  # same name keeps its original label
     assert _id_labels(ws2, tmp_path, "11") == [("N", "VARIABLE")]
+
+
+def test_add_text_after_region(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    rid = ws.add_text("7) Value at x = 1", after="25")
+    assert ws.region(rid)["type"] == "text"
+    assert ws.region(rid)["text"] == "7) Value at x = 1"
+    parts = _saved(ws, tmp_path)
+    top = [r.get("region-id") for r in etree.fromstring(parts[WORKSHEET]).find(f"{{{WS_NS}}}regions")]
+    assert top[top.index("24") + 1] == rid  # after the text region that holds inline math 25
+    reopened = Worksheet.open(str(tmp_path / "out.mcdx"))
+    assert reopened.region(rid)["text"] == "7) Value at x = 1"
+
+
+def test_add_text_like_copies_formatting():
+    ws = Worksheet.open(SAMPLE)
+    rid = ws.add_text("7) Heading", like="21")
+    new = ws._find(rid)
+    model = ws._find("21")
+    fd = f"{{http://schemas.microsoft.com/winfx/2006/xaml/presentation}}FlowDocument"
+    assert dict(new.find(f"{{{WS_NS}}}text").find(fd).attrib) == dict(model.find(f"{{{WS_NS}}}text").find(fd).attrib)
+    assert new.find(f"{{{WS_NS}}}text").get("is-text-block") == "true"
+    assert new.get("width") == model.get("width")
+    assert new.get("left") == model.get("left")  # headings line up, whatever region it follows
+
+
+def test_add_text_like_needs_a_text_region():
+    ws = Worksheet.open(SAMPLE)
+    with pytest.raises(ValueError, match="not a text region"):
+        ws.add_text("x", like="11")
+
+
+def test_add_text_lines_become_paragraphs():
+    ws = Worksheet.open(SAMPLE)
+    rid = ws.add_text("first line\nsecond line")
+    assert ws.region(rid)["text"] == "first line\nsecond line"
+
+
+def test_save_to_other_path_works_like_save_as(tmp_path):
+    src = tmp_path / "src.mcdx"
+    src.write_bytes(open(SAMPLE, "rb").read())
+    ws = Worksheet.open(str(src))
+    ws.set_math("11", "N := [[1], [2]]")
+    out = tmp_path / "out.mcdx"
+    ws.save(str(out))
+    assert ws.path == str(out)
+    ws.set_math("11", "N := [[3], [4]]")
+    ws.save(overwrite=True)  # goes to out.mcdx now, never back to the source
+    assert Worksheet.open(str(out)).region("11")["math_string"] == "N := [[3], [4]]"
+    assert src.read_bytes() == open(SAMPLE, "rb").read()

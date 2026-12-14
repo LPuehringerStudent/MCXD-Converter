@@ -34,13 +34,12 @@ def flowdocument_targets(rels_xml: bytes) -> Dict[str, str]:
     }
 
 
-def xaml_package_text(package: bytes) -> str:
-    """Plain text of a XAML package: one line per block, runs concatenated."""
-    with zipfile.ZipFile(io.BytesIO(package)) as z:
-        doc = etree.fromstring(z.read("Xaml/Document.xaml"))
+def flowdocument_text(doc: etree._Element) -> str:
+    """Plain text of a FlowDocument: one line per block, runs concatenated.
+    Text directly inside a block (as this tool writes it) counts too."""
     lines = []
     for block in doc:
-        parts = []
+        parts = [block.text] if block.text and block.text.strip() else []
         for el in block.iter():
             if etree.QName(el).localname == "LineBreak":
                 parts.append("\n")
@@ -50,6 +49,13 @@ def xaml_package_text(package: bytes) -> str:
                 parts.append(el.tail)
         lines.append("".join(parts))
     return "\n".join(lines)
+
+
+def xaml_package_text(package: bytes) -> str:
+    """Plain text of a XAML package: one line per block, runs concatenated."""
+    with zipfile.ZipFile(io.BytesIO(package)) as z:
+        doc = etree.fromstring(z.read("Xaml/Document.xaml"))
+    return flowdocument_text(doc)
 
 
 def text_lookup(read_part: Callable[[str], Optional[bytes]]) -> TextLookup:

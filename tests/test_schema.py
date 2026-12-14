@@ -66,6 +66,8 @@ def test_worksheet_edits_are_valid():
     ws.add_math("A =", after=new)
     ws.add_math("g(x, y) := x^2 / y")
     ws.set_text(text_id, "edited text")
+    ws.add_text("7) A heading", after=new, like=text_id)
+    ws.add_text("plain\nlines")
     assert validate_package(ws.to_bytes()) == []
 
 

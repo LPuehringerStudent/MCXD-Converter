@@ -41,7 +41,8 @@ async def test_tools_are_listed():
     async with Client(mcdx_mcp.server) as client:
         names = {t.name for t in (await client.list_tools()).tools}
     assert {"open_worksheet", "list_regions", "read_region", "edit_math", "edit_text", "add_math",
-            "delete_region", "check_math", "notation_help", "save_worksheet", "close_worksheet"} <= names
+            "delete_region", "check_math", "notation_help", "save_worksheet", "close_worksheet",
+            "add_text", "validate_worksheet"} <= names
 
 
 async def test_open_list_read(sheet):
@@ -116,9 +117,12 @@ async def test_stdio_server_answers(sheet):
     exe = os.path.join(os.path.dirname(sys.executable), "mcdx-mcp")
     if not os.path.exists(exe):
         pytest.skip("mcdx-mcp not installed (pip install -e .[mcp])")
-    async with Client(StdioServerParameters(command=exe)) as client:
+    # started outside the repo, as an MCP client would: every module must be installed
+    async with Client(StdioServerParameters(command=exe, cwd=os.path.dirname(sheet))) as client:
         result = await client.call_tool("list_regions", {"path": sheet})
+        names = {t.name for t in (await client.list_tools()).tools}
     assert len(result.structured_content["regions"]) == 27
+    assert {"validate_worksheet", "verify_in_prime"} <= names
 
 
 @pytest.mark.prime
@@ -133,7 +137,26 @@ async def test_verify_in_prime(sheet):
     result = (await call("verify_in_prime", path=sheet)).structured_content
     assert result["loaded"] is True, result
     assert result["changed_by_prime"] == []  # Prime keeps our encoding, labels included
-    assert result["regions_checked"] == 16  # 15 math regions + the new one
+    assert result["math_regions_checked"] == 16  # 15 math regions + the new one
+    assert result["pending"] == 0
+
+
+@pytest.mark.prime
+async def test_verify_in_prime_returns_results(sheet):
+    import os
+
+    import prime_check
+    if os.environ.get("MCDX_PRIME") != "1" or not prime_check.prime_available():
+        pytest.skip("set MCDX_PRIME=1 and install Mathcad Prime under Wine")
+    a = (await call("add_math", path=sheet, math="L := 3 * 2")).structured_content["region_id"]
+    b = (await call("add_math", path=sheet, math="L + 1 =", after=a)).structured_content["region_id"]
+    c = (await call("add_math", path=sheet, math="q =", after=b)).structured_content["region_id"]
+    result = (await call("verify_in_prime", path=sheet)).structured_content
+    results = {r["region_id"]: r for r in result["results"]}
+    assert results[b] == {"region_id": b, "math": "L + 1 =", "value": "7", "error": None}
+    assert results[c]["value"] is None and "undefined" in results[c]["error"]
+    assert results["16"]["value"] == "[[0], [0.3989422804014327]]"  # existing evaluation, recalculated
+    assert a not in results  # a definition has no value
 
 
 # -- schema validation (needs Prime's Ptc.Core.dll) ---------------------------
@@ -176,3 +199,26 @@ async def test_validate_without_prime(sheet, tmp_path, monkeypatch):
     assert result.is_error and "MCDX_PTC_CORE" in _error_text(result)
     saved = (await call("save_worksheet", path=sheet, out_path=str(tmp_path / "o.mcdx"))).structured_content
     assert saved["schema_issues"] is None  # not checked
+
+
+async def test_add_text(sheet):
+    added = (await call("add_text", path=sheet, text="7) Value at x = 1", after="25", like="21")).structured_content
+    assert added["region"] == {"id": added["region_id"], "type": "text", "parent_id": None,
+                               "content": "7) Value at x = 1"}
+    bad = await call("add_text", path=sheet, text="x", like="11")
+    assert bad.is_error and "not a text region" in _error_text(bad)
+
+
+async def test_save_as_moves_the_session(sheet, tmp_path):
+    original = open(sheet, "rb").read()
+    await call("edit_math", path=sheet, region_id="11", math="N := [[1], [2]]")
+    out = str(tmp_path / "out.mcdx")
+    saved = (await call("save_worksheet", path=sheet, out_path=out)).structured_content
+    assert saved["saved_to"] == out
+    assert out in mcdx_mcp.SESSIONS and sheet not in mcdx_mcp.SESSIONS
+    # the original is untouched and reopens from disk without the edit
+    assert (await call("read_region", path=sheet, region_id="11")).structured_content["math_string"] \
+        == "N := [[33.18], [0]]"
+    assert open(sheet, "rb").read() == original
+    assert (await call("read_region", path=out, region_id="11")).structured_content["math_string"] \
+        == "N := [[1], [2]]"

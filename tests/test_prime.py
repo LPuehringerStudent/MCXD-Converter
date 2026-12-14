@@ -72,3 +72,21 @@ def test_broken_file_reports_not_loaded(tmp_path):
     result = check_in_prime(str(broken), keep_dir=str(tmp_path / "prime"))
     assert not result.loaded
     assert result.error
+
+
+def test_added_text_regions_survive_prime(tmp_path):
+    """New text regions (no XAML package of their own) load in Prime and keep
+    their text, both plain and formatted like an existing heading."""
+    from mcdx_worksheet import Worksheet
+    ws = Worksheet.open(SAMPLE)
+    heading = ws.add_text("7) Value at x = 1", after="25", like="21")
+    note = ws.add_text("plain note\nsecond line", after=heading)
+    ws.add_math("y1 := f(1)", after=note)
+    ours = tmp_path / "text.mcdx"
+    ws.save(str(ours))
+
+    result = check_in_prime(str(ours), keep_dir=str(tmp_path / "prime"))
+    assert result.loaded and result.saved, result.log
+    texts = [r.get("text") for r in Worksheet.open(result.resaved_path).regions() if r["type"] == "text"]
+    assert "7) Value at x = 1" in texts
+    assert "plain note\nsecond line" in texts

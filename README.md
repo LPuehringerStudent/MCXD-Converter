@@ -179,13 +179,14 @@ Or in an MCP config file:
 | `edit_math(path, region_id, math)` | replace an expression; fails cleanly if it doesn't parse |
 | `edit_text(path, region_id, text)` | replace a text region's text |
 | `add_math(path, math, after?)` | add a math region below another (or at the end) |
+| `add_text(path, text, after?, like?)` | add a text region (one paragraph per line); `like` copies the formatting of an existing text region, e.g. a section heading |
 | `delete_region(path, region_id)` | delete a region |
 | `check_math(math)` | validate an expression without touching a file |
 | `notation_help()` | the notation table |
 | `validate_worksheet(path)` | check the current state against Prime's XML schemas (see "Check against Prime's schemas"); fast, Prime need not run |
-| `save_worksheet(path, out_path?, overwrite?)` | write to disk; replacing a file needs `overwrite=true`. Reports `schema_issues` (`null` when no Prime install provides the schemas) |
+| `save_worksheet(path, out_path?, overwrite?)` | write to disk; replacing a file needs `overwrite=true`. Works like "Save As": afterwards the worksheet is open under `out_path` and `path` is the untouched file on disk. Reports `schema_issues` (`null` when no Prime install provides the schemas) |
 | `close_worksheet(path, discard?)` | forget a worksheet; refuses unsaved edits unless `discard=true` |
-| `verify_in_prime(path)` | open the current state (unsaved edits included) in Mathcad Prime, recalculate, and report whether Prime accepted it and which regions it re-encoded. Only when `prime_check.py` is present and Prime runs (see "Checking in Mathcad Prime") |
+| `verify_in_prime(path)` | calculate the current state (unsaved edits included) in Mathcad Prime: `results` lists the value (or Prime's error message) of every region that shows one, such as `x =`; also reports whether Prime accepted the file and which math regions it re-encoded (labels Prime marks as contextual are ignored). Needs Prime running (see "Checking in Mathcad Prime") |
 
 Edits stay in memory until `save_worksheet`. Errors (bad math, unknown region, existing file) come back as tool errors the model can read and correct.
 
@@ -199,12 +200,20 @@ for r in ws.regions():                       # same fields as in worksheet.yaml
     print(r["region_id"], r["type"], r.get("math_string") or r.get("text"))
 ws.set_math("11", "N := [[1], [2]]")         # RepackError if it doesn't parse; region unchanged
 new_id = ws.add_math("z := N[1] * 2", after="11")
+ws.add_text("7) Summary", after=new_id, like="21")  # formatted like heading 21
 ws.set_text("0", "Results")
 ws.delete("12")                              # inline math inside text can't be deleted alone
 ws.save("sheet-edited.mcdx")                 # existing files need overwrite=True
 ```
 
-Prime renumbers region ids in document order when it saves, so ids are only stable within one file version.
+Saving to another path works like "Save As": `ws.path` becomes that path. Prime renumbers region ids in document order when it saves, so ids are only stable within one file version.
+
+Values Prime calculated are stored in the file (as of Prime's last save):
+
+```python
+from mcdx_results import results_by_region
+results_by_region("sheet.mcdx")["16"]   # RegionResult(status='Synchronized', value='[[0], [0.3989422804014327]]', error=None)
+```
 
 ## Tests
 
@@ -239,4 +248,5 @@ Configuration lives in environment variables: `MCDX_WINE` (Wine binary, default 
 - `math_notation.py` — Bidirectional MathML ↔ readable string converter
 - `mcdx_utils.py` — ZIP/OPC and XML helpers
 - `mcdx_schema.py` — validation against the XSDs embedded in the installed Prime
+- `mcdx_results.py` — calculated values and errors stored in `mathcad/result.xml`
 - `prime_check.py`, `prime_harness/` — end-to-end check in Mathcad Prime (Wine + automation API)
