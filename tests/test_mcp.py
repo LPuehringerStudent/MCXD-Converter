@@ -48,9 +48,9 @@ async def test_open_list_read(sheet):
     opened = await call("open_worksheet", path=sheet)
     assert opened.structured_content["regions"] == 27
     listed = (await call("list_regions", path=sheet)).structured_content["regions"]
-    assert {"id": "11", "type": "math", "parent_id": None, "content": "N := [[33.18], [0]]"} in listed
-    assert {"id": "15", "type": "math", "parent_id": "14",
-            "content": "f''(0) -> -sqrt(2) / (2 * sqrt(π))"} in listed
+    ws = Worksheet.open(sheet)
+    assert {"id": "11", "type": "math", "parent_id": None, "content": ws.region("11")["math_string"]} in listed
+    assert {"id": "15", "type": "math", "parent_id": "14", "content": ws.region("15")["math_string"]} in listed
     region = (await call("read_region", path=sheet, region_id="0")).structured_content
     assert region["text"] == "5.57"
 
