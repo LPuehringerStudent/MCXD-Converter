@@ -1,0 +1,191 @@
+"""Tests for the Worksheet core API (mcdx_worksheet)."""
+
+import zipfile
+
+import pytest
+from lxml import etree
+
+from conftest import SAMPLE, canonical, read_zip, regions_by_id
+from mcdx_regions import RepackError
+from mcdx_utils import MATH_NS, WS_NS
+from mcdx_worksheet import Worksheet
+
+WORKSHEET = "mathcad/worksheet.xml"
+F_DEF = "f(x) := 1 / sqrt(2 * π) * e^(-(x^2 / 2))"
+
+
+def _ids(region):
+    return [(e.text, dict(e.attrib)) for e in region.iter(f"{{{MATH_NS}}}id")]
+
+
+def _saved(ws, tmp_path, name="out.mcdx"):
+    out = tmp_path / name
+    ws.save(str(out))
+    return read_zip(str(out))
+
+
+def _layout(worksheet_xml):
+    root = etree.fromstring(worksheet_xml)
+    tag = f"{{{WS_NS}}}region"
+    top = [r.get("region-id") for r in root.find(f"{{{WS_NS}}}regions")]
+    parents = {
+        r.get("region-id"): next((a.get("region-id") for a in r.iterancestors(tag)), None)
+        for r in root.iter(tag)
+    }
+    return top, parents
+
+
+def test_open_lists_regions():
+    ws = Worksheet.open(SAMPLE)
+    regions = ws.regions()
+    assert len(regions) == 27
+    assert all("original_xml" not in r for r in regions)
+    assert ws.region("11")["math_string"] == "N := [[33.18], [0]]"
+    assert ws.region("15")["parent_region_id"] == "14"
+    assert not ws.dirty
+
+
+def test_open_save_unedited_is_identical(tmp_path):
+    out = tmp_path / "out.mcdx"
+    Worksheet.open(SAMPLE).save(str(out))
+    with zipfile.ZipFile(SAMPLE) as a, zipfile.ZipFile(out) as b:
+        assert a.namelist() == b.namelist()
+        for name in a.namelist():
+            assert a.read(name) == b.read(name), name
+
+
+def test_set_math_changes_only_that_region(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    ws.set_math("11", "N := [[33.19], [0]]")
+    assert ws.dirty
+    original = regions_by_id(read_zip(SAMPLE)[WORKSHEET])
+    saved = _saved(ws, tmp_path)
+    assert list(read_zip(SAMPLE)) == list(saved)  # entry order kept
+    edited = regions_by_id(saved[WORKSHEET])
+    for rid in original:
+        if rid != "11":
+            assert canonical(original[rid]) == canonical(edited[rid]), rid
+    assert ws.region("11")["math_string"] == "N := [[33.19], [0]]"
+    assert b"ns0:" not in saved[WORKSHEET] and b"<ws:" not in saved[WORKSHEET]
+
+
+def test_set_math_twice_keeps_labels(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    ws.set_math("1", F_DEF.replace("/ 2))", "/ 3))"))
+    ws.set_math("1", F_DEF.replace("/ 2))", "/ 4))"))
+    before = regions_by_id(read_zip(SAMPLE)[WORKSHEET])["1"]
+    after = regions_by_id(_saved(ws, tmp_path)[WORKSHEET])["1"]
+    assert _ids(after) == _ids(before)
+
+
+def test_set_math_invalid_raises_and_leaves_region():
+    ws = Worksheet.open(SAMPLE)
+    with pytest.raises(RepackError):
+        ws.set_math("11", "N := ((")
+    assert ws.region("11")["math_string"] == "N := [[33.18], [0]]"
+    assert not ws.dirty
+
+
+def test_set_math_drops_result_ref(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    assert ws.region("11")["result_ref"] is not None
+    ws.set_math("11", "N := [[33.19], [0]]")
+    assert ws.region("11")["result_ref"] is None
+
+
+def test_set_math_on_text_region_raises():
+    ws = Worksheet.open(SAMPLE)
+    with pytest.raises(ValueError):
+        ws.set_math("0", "x := 1")
+
+
+def test_unknown_region_raises_keyerror():
+    ws = Worksheet.open(SAMPLE)
+    for call in (lambda: ws.region("999"), lambda: ws.set_math("999", "x := 1"),
+                 lambda: ws.delete("999"), lambda: ws.add_math("x := 1", after="999")):
+        with pytest.raises(KeyError):
+            call()
+
+
+def test_add_math_after_nested_goes_top_level(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    max_id = max(int(r["region_id"]) for r in ws.regions())
+    rid = ws.add_math("z := 5", after="15")
+    assert rid == str(max_id + 1)
+    top, parents = _layout(_saved(ws, tmp_path)[WORKSHEET])
+    assert parents[rid] is None
+    assert top[top.index("14") + 1] == rid
+    region = ws.region(rid)
+    assert region["math_string"] == "z := 5"
+    anchor = ws.region("14")["attributes"]
+    assert float(region["attributes"]["top"]) > float(anchor["top"])
+    assert region["attributes"]["left"] == anchor["left"]
+
+
+def test_add_math_at_end_and_ids_not_reused():
+    ws = Worksheet.open(SAMPLE)
+    first = ws.add_math("a := 1")
+    ws.delete(first)
+    second = ws.add_math("b := 2")
+    assert int(second) == int(first) + 1
+    assert ws.regions()[-1]["region_id"] == second
+
+
+def test_add_math_invalid_inserts_nothing():
+    ws = Worksheet.open(SAMPLE)
+    with pytest.raises(RepackError):
+        ws.add_math("a := ((")
+    assert len(ws.regions()) == 27 and not ws.dirty
+
+
+def test_delete_text_region_deletes_nested():
+    ws = Worksheet.open(SAMPLE)
+    ws.delete("14")
+    ids = {r["region_id"] for r in ws.regions()}
+    assert not ids & {"14", "15", "16"}
+    assert len(ids) == 24
+
+
+def test_set_text_keeps_nested_regions(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    ws.set_text("14", "new text")
+    assert ws.region("14")["text"] == "new text"
+    top, parents = _layout(_saved(ws, tmp_path)[WORKSHEET])
+    assert parents["15"] == "14" and parents["16"] == "14"
+
+
+def test_save_refuses_overwrite(tmp_path):
+    src = tmp_path / "src.mcdx"
+    src.write_bytes(open(SAMPLE, "rb").read())
+    ws = Worksheet.open(str(src))
+    ws.set_math("11", "N := [[33.19], [0]]")
+    with pytest.raises(FileExistsError):
+        ws.save()
+    existing = tmp_path / "existing.mcdx"
+    existing.write_bytes(b"keep me")
+    with pytest.raises(FileExistsError):
+        ws.save(str(existing))
+    assert existing.read_bytes() == b"keep me"
+    assert ws.save(overwrite=True) == str(src)
+    assert Worksheet.open(str(src)).region("11")["math_string"] == "N := [[33.19], [0]]"
+
+
+def test_open_rejects_non_mcdx(tmp_path):
+    text = tmp_path / "x.mcdx"
+    text.write_text("not a zip")
+    with pytest.raises(ValueError, match="x.mcdx"):
+        Worksheet.open(str(text))
+    empty = tmp_path / "empty.mcdx"
+    with zipfile.ZipFile(empty, "w") as z:
+        z.writestr("other.xml", "<a/>")
+    with pytest.raises(ValueError, match="worksheet.xml"):
+        Worksheet.open(str(empty))
+
+
+def test_save_uses_normal_file_permissions(tmp_path):
+    import os
+    out = tmp_path / "new.mcdx"
+    Worksheet.open(SAMPLE).save(str(out))
+    umask = os.umask(0)
+    os.umask(umask)
+    assert (out.stat().st_mode & 0o777) == (0o666 & ~umask)
