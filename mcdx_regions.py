@@ -6,7 +6,7 @@ everything that was not edited verbatim.
 
 import base64
 import copy
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from lxml import etree
 
@@ -32,8 +32,23 @@ def _make_xaml_flowdoc(text: str, attrs: Optional[Dict[str, str]] = None) -> etr
     return fd
 
 
-def region_to_dict(region: etree._Element) -> Dict[str, Any]:
-    """Convert a worksheet region to an editable dictionary."""
+def _flowdoc_text(fd: Optional[etree._Element], item_idref: Optional[str],
+                  text_lookup: Optional[Callable[[str], Optional[str]]]) -> str:
+    """A text region's text: the worksheet FlowDocument if it has content,
+    otherwise the linked XAML package (see mcdx_xaml)."""
+    text = _get_text_from_xaml(fd) if fd is not None else ""
+    if not text and text_lookup is not None and item_idref:
+        text = text_lookup(item_idref) or ""
+    return text
+
+
+def region_to_dict(region: etree._Element,
+                   text_lookup: Optional[Callable[[str], Optional[str]]] = None) -> Dict[str, Any]:
+    """Convert a worksheet region to an editable dictionary.
+
+    ``text_lookup`` maps a text region's ``item-idref`` to its text (from the
+    XAML package); without it, text comes only from worksheet.xml.
+    """
     result: Dict[str, Any] = {
         "type": "unknown",
         "region_id": region.get("region-id"),
@@ -79,14 +94,13 @@ def region_to_dict(region: etree._Element) -> Dict[str, Any]:
         result["item_idref"] = text.get("item-idref")
         result["is_text_block"] = text.get("is-text-block")
         fd = text.find(f"{{{XAML_NS}}}FlowDocument")
+        result["text"] = _flowdoc_text(fd, result["item_idref"], text_lookup)
         if fd is not None:
-            result["text"] = _get_text_from_xaml(fd)
             # Preserve original FlowDocument XML
             result["original_xml"] = base64.b64encode(
                 to_xml_bytes(fd, declaration=False, pretty=False)
             ).decode("ascii")
         else:
-            result["text"] = ""
             result["original_xml"] = ""
 
     elif plot is not None:
@@ -193,6 +207,7 @@ def dict_to_region(
     data: Dict[str, Any],
     orig: Optional[etree._Element] = None,
     allow_fallback: bool = False,
+    text_lookup: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Tuple[etree._Element, bool]:
     """Convert a region dictionary back to an XML element.
 
@@ -204,7 +219,7 @@ def dict_to_region(
     Raises RepackError if an edited math string cannot be parsed, unless
     ``allow_fallback`` is set and original XML exists to fall back to.
     """
-    if orig is not None and _editable_view(region_to_dict(orig)) == _editable_view(data):
+    if orig is not None and _editable_view(region_to_dict(orig, text_lookup)) == _editable_view(data):
         return copy.deepcopy(orig), False
 
     rtype = data.get("type", "unknown")
@@ -273,7 +288,7 @@ def dict_to_region(
 
         text_content = data.get("text", "") or ""
         fd: Optional[etree._Element] = None
-        if original is not None and text_content == _get_text_from_xaml(original):
+        if original is not None and text_content == _flowdoc_text(original, data.get("item_idref"), text_lookup):
             fd = original
         elif text_content:
             fd = _make_xaml_flowdoc(text_content)

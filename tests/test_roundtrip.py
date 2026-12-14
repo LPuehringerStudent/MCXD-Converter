@@ -129,3 +129,20 @@ def test_edited_inline_math_stays_in_its_text_region(unpacked, tmp_path):
     assert _layout(worksheet) == _layout(read_zip(SAMPLE)[WORKSHEET])
     region = regions_by_id(worksheet)[str(nested["region_id"])]
     assert [e.text for e in region.iter(f"{{{MATH_NS}}}id")] == ["x"]
+
+
+def test_unpack_reads_text_from_xaml_package(unpacked):
+    data = _load(unpacked)
+    text = {str(r["region_id"]): r.get("text") for r in data["regions"] if r["type"] == "text"}
+    assert text["0"] == "5.57"
+
+
+def test_text_edit_goes_into_flowdocument(unpacked, tmp_path):
+    data = _load(unpacked)
+    region = next(r for r in data["regions"] if str(r["region_id"]) == "0")
+    region["text"] = "5.58"
+    _save(unpacked, data)
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    edited = regions_by_id(read_zip(str(out))[WORKSHEET])["0"]
+    assert "".join(edited.itertext()) == "5.58"

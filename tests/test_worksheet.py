@@ -189,3 +189,17 @@ def test_save_uses_normal_file_permissions(tmp_path):
     umask = os.umask(0)
     os.umask(umask)
     assert (out.stat().st_mode & 0o777) == (0o666 & ~umask)
+
+
+def test_text_is_read_from_xaml_package():
+    ws = Worksheet.open(SAMPLE)
+    assert ws.region("0")["text"] == "5.57"
+    assert ws.region("14")["text"].strip() == "< 0 ->"
+
+
+def test_delete_inline_math_is_refused():
+    """Prime cannot open a worksheet whose text lost an inline math region."""
+    ws = Worksheet.open(SAMPLE)
+    with pytest.raises(ValueError, match="inline"):
+        ws.delete("25")
+    assert ws.region("25") and not ws.dirty

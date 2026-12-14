@@ -12,6 +12,7 @@ import yaml
 from lxml import etree
 
 from mcdx_utils import WS_NS, create_mcdx, extract_mcdx, parse_xml, to_xml_bytes
+from mcdx_xaml import text_lookup
 from mcdx_regions import (  # noqa: F401  (math_from_string, RepackError re-exported)
     RepackError,
     all_regions,
@@ -22,6 +23,17 @@ from mcdx_regions import (  # noqa: F401  (math_from_string, RepackError re-expo
     region_to_dict,
     worksheet_root,
 )
+
+
+def assets_text_lookup(assets_dir: str):
+    """Text lookup (item-idref -> text) over an unpacked assets directory."""
+    def read_part(name: str):
+        path = os.path.join(assets_dir, *name.split("/"))
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as f:
+            return f.read()
+    return text_lookup(read_part)
 
 
 def cmd_unpack(args: argparse.Namespace) -> int:
@@ -50,10 +62,11 @@ def cmd_unpack(args: argparse.Namespace) -> int:
 
     tree = parse_xml(worksheet_xml)
     regions = tree.findall(f".//{{{WS_NS}}}region")
+    lookup = assets_text_lookup(assets_dir)
 
     regions_data = []
     for region in regions:
-        regions_data.append(region_to_dict(region))
+        regions_data.append(region_to_dict(region, lookup))
 
     # Also preserve worksheet-level attributes
     worksheet_attrs = dict(tree.attrib)
@@ -113,6 +126,7 @@ def cmd_repack(args: argparse.Namespace) -> int:
         with open(base_path, "rb") as f:
             base_root = parse_xml(f.read())
     base_regions = {r.get("region-id"): r for r in all_regions(base_root)} if base_root is not None else {}
+    lookup = assets_text_lookup(assets_dir)
     nested_ids = {rid for rid, r in base_regions.items() if parent_region(r) is not None}
 
     built: List[Tuple[str, etree._Element, bool]] = []
@@ -122,7 +136,7 @@ def cmd_repack(args: argparse.Namespace) -> int:
         rid = data.get("region_id")
         orig = base_regions.get(str(rid)) if rid is not None else None
         try:
-            region, changed = dict_to_region(data, orig, allow_fallback)
+            region, changed = dict_to_region(data, orig, allow_fallback, lookup)
         except RepackError as e:
             errors.append(f"region {rid}: {e}")
             continue

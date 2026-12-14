@@ -35,6 +35,7 @@ from mcdx_regions import (
     _make_xaml_flowdoc,
 )
 from mcdx_utils import WS_NS, XAML_NS, parse_xml, to_xml_bytes
+from mcdx_xaml import text_lookup
 
 WORKSHEET_XML = "mathcad/worksheet.xml"
 
@@ -57,6 +58,8 @@ class Worksheet:
         self._entries = entries
         self._root = root
         self._originals: Dict[str, Optional[etree._Element]] = {}
+        parts = {info.filename: d for info, d in entries}
+        self._text_lookup = text_lookup(parts.get)
         self._max_id = max((int(r.get("region-id")) for r in all_regions(root)
                             if (r.get("region-id") or "").isdigit()), default=-1)
         self._modified = False  # tree differs from the file that was opened
@@ -87,9 +90,8 @@ class Worksheet:
     def region(self, rid: str) -> Dict[str, Any]:
         return self._as_dict(self._find(rid))
 
-    @staticmethod
-    def _as_dict(region: etree._Element) -> Dict[str, Any]:
-        d = region_to_dict(region)
+    def _as_dict(self, region: etree._Element) -> Dict[str, Any]:
+        d = region_to_dict(region, self._text_lookup)
         d.pop("original_xml", None)
         return d
 
@@ -175,8 +177,19 @@ class Worksheet:
         return new_id
 
     def delete(self, rid: str) -> None:
-        """Delete a region (and any regions nested inside it)."""
+        """Delete a region (and any regions nested inside it).
+
+        Inline math inside a text region can't be deleted on its own: Prime
+        refuses to open a worksheet where the text lost one of its inline
+        regions. Delete or rewrite the whole text region instead.
+        """
         region = self._find(rid)
+        parent = parent_region(region)
+        if parent is not None:
+            raise ValueError(
+                f"region {rid} is inline math inside text region {parent.get('region-id')}; "
+                "delete the text region instead"
+            )
         region.getparent().remove(region)
         self._touch()
 
