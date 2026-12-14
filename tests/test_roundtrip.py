@@ -54,8 +54,9 @@ def test_edit_touches_only_the_edited_region(unpacked, tmp_path):
 
 def test_edited_region_keeps_identifier_labels(unpacked, tmp_path):
     data = _load(unpacked)
-    region = _region(data, "f(x) := 1 / sqrt(2 * π) * e^(-(x^2 / 2))")
-    region["math_string"] = "f(x) := 1 / sqrt(2 * π) * e^(-(x^2 / 3))"
+    region = next(r for r in data["regions"] if str(r["region_id"]) == "1")
+    assert region["math_string"].endswith("/ 2}}")
+    region["math_string"] = region["math_string"].replace("/ 2}}", "/ 3}}")
     _save(unpacked, data)
 
     out = tmp_path / "out.mcdx"

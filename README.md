@@ -50,18 +50,27 @@ You can modify `math_string` directly. Math written inline in a text block appea
 
 | Notation | Meaning |
 |----------|---------|
+| `x := expr` | Definition |
 | `f(x) := expr` | Function definition |
-| `H := [[a], [b]]` | Matrix definition |
+| `H := [[a], [b]]` | Matrix definition (rows of columns) |
 | `W[i] := expr` | Indexed variable definition |
+| `x := expr =` | Definition that also shows its value |
+| `expr =` | Numeric evaluation |
+| `x = 3` | Equality (e.g. an equation to solve) |
 | `expr -> result` | Symbolic evaluation |
 | `expr \| solve x -> result` | Symbolic evaluation with command |
 | `derivative(f(x), x)` | First derivative |
 | `derivative(f(x), x, 2)` | Higher-order derivative |
 | `integral(f(x), x, a, b)` | Definite integral |
-| `limit(f(x), x, inf)` | Limit |
+| `limit(f(x), x, ∞)` | Limit |
 | `sqrt(x)`, `nthroot(n, x)` | Roots |
-| `v(2)` | Numeric evaluation |
-| `pi`, `e`, `inf`, `∞` | Constants |
+| `2π`, `3x^2` | Implicit multiplication (number followed by a term) |
+| `-1` | Negative number; `-x` is negation, `neg(1)` negation of a number |
+| `{a + b} / 2`, `e^{-x / 2}` | Grouping that Prime implies (fraction, exponent); not shown in Prime |
+| `(a + b) / 2` | Explicit parentheses, shown in Prime |
+| `π`, `e`, `∞` | Constants |
+
+Precedence, from loosest: `:=`, `->`, `\|`, `=`/`>`, `+`/`-`, `*`/`/`/implicit multiplication, unary minus, `^`. So `-x^2` is `-(x^2)`.
 
 If the tool can't parse a modified math string, repack stops with an error and writes nothing. Pass `--allow-fallback` to keep that region's original math instead (with a warning).
 

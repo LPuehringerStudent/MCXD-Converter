@@ -95,8 +95,8 @@ PREC_PIPE = 3
 PREC_EQUAL = 4
 PREC_ADD = 5
 PREC_MUL = 6
-PREC_POW = 7
-PREC_UNARY = 8
+PREC_UNARY = 7
+PREC_POW = 8
 PREC_POSTFIX = 9
 PREC_ATOM = 10
 PREC_POW_RHS = 11  # higher than postfix to force parens around neg, etc.
@@ -108,6 +108,7 @@ PRECEDENCE = {
     "div": PREC_MUL,
     "pow": PREC_POW,
     "neg": PREC_UNARY,
+    "scale": PREC_MUL,
     "equal": PREC_EQUAL,
     "greaterThan": PREC_EQUAL,
     "indexer": PREC_POSTFIX,
@@ -327,7 +328,7 @@ def mathml_to_ast(elem: etree._Element) -> ASTNode:
                 return Apply("sqrt", [radicand])
             return Apply("nthroot", [degree, radicand])
         if op == "scale":
-            return Apply("mult", args)
+            return Apply("scale", args)
 
         return Apply(op, args)
 
@@ -379,8 +380,20 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
         args = node.args
 
         if op == "neg" and len(args) == 1:
+            if _is_number(args[0]):
+                # "-1" is the literal ml:real -1 (what Prime stores for typed
+                # numbers); neg applied to a number literal is spelled out.
+                return f"neg({_ast_to_string(args[0])})"
             s = "-" + _ast_to_string(args[0], PREC_UNARY)
             return _paren_if_needed(s, PREC_UNARY, parent_prec)
+
+        if op == "scale" and len(args) == 2:
+            # Implicit multiplication (2π): juxtaposition of a number and a
+            # term that starts with an identifier.
+            rhs = _ast_to_string(args[1], PREC_POW)
+            if _is_number(args[0]) and not args[0].value.startswith("-") and _starts_with_ident(rhs):
+                return _paren_if_needed(_ast_to_string(args[0]) + rhs, PREC_MUL, parent_prec)
+            return f"scale({_ast_to_string(args[0])}, {_ast_to_string(args[1])})"
 
         if op == "sqrt" and len(args) == 1:
             return f"sqrt({_ast_to_string(args[0])})"
@@ -480,28 +493,42 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
         return " ".join(_ast_to_string(item) for item in node.items)
 
     if isinstance(node, Eval):
-        return _ast_to_string(node.expr)
+        # Numeric evaluation ("x + 1 =", or "H := expr =" for a definition
+        # that also shows its value).
+        return _ast_to_string(node.expr, PREC_EQUAL) + " ="
 
     return str(node)
 
 
 def _paren_if_needed(s: str, my_prec: int, parent_prec: int) -> str:
+    """Grouping that only precedence requires uses braces. Round parentheses
+    are reserved for explicit ml:parens, which Prime displays."""
     if my_prec < parent_prec:
-        return f"({s})"
+        return f"{{{s}}}"
     return s
+
+
+def _is_number(node: "ASTNode") -> bool:
+    return isinstance(node, (Real, Integer))
+
+
+def _starts_with_ident(s: str) -> bool:
+    return bool(s) and re.match(TOKEN_SPEC_IDENT, s) is not None
 
 
 # ---------------------------------------------------------------------------
 # Tokenizer
 # ---------------------------------------------------------------------------
 
+TOKEN_SPEC_IDENT = r"[A-Za-z_α-ωΑ-Ωπ∞][A-Za-z0-9_'α-ωΑ-Ωπ∞]*"
+
 TOKEN_SPEC = [
     ("ASSIGN", r":="),
     ("ARROW", r"->"),
     ("PIPE", r"\|"),
     ("NUMBER", r"\d+(?:\.\d+)?"),
-    ("IDENT", r"[A-Za-z_α-ωΑ-Ωπ∞][A-Za-z0-9_'α-ωΑ-Ωπ∞]*"),
-    ("OP", r"[+\-*/^=,<>()\[\]]"),
+    ("IDENT", TOKEN_SPEC_IDENT),
+    ("OP", r"[+\-*/^=,<>()\[\]{}]"),
     ("PLACEHOLDER", r"_"),
     ("SKIP", r"[ \t]+"),
     ("MISMATCH", r"."),
@@ -626,10 +653,16 @@ class Parser:
                     items.append(Id(self.advance().value))
         return items
 
+    def _at_expression_end(self) -> bool:
+        tok = self.current()
+        return tok.type in ("EOF", "ARROW", "PIPE") or (tok.type == "OP" and tok.value in (")", "]", "}", ","))
+
     def parse_equal(self) -> ASTNode:
         node = self.parse_add_sub()
         if self.current().type == "OP" and self.current().value in ("=", ">", "<"):
             op = self.advance().value
+            if op == "=" and self._at_expression_end():
+                return Eval(node)
             rhs = self.parse_equal()
             op_name = "equal" if op == "=" else "greaterThan" if op == ">" else "lessThan"
             return Apply(op_name, [node, rhs])
@@ -645,28 +678,38 @@ class Parser:
         return node
 
     def parse_mul_div(self) -> ASTNode:
-        node = self.parse_power()
-        while self.current().type == "OP" and self.current().value in ("*", "/"):
-            op = self.advance().value
-            rhs = self.parse_power()
-            op_name = "mult" if op == "*" else "div"
-            node = Apply(op_name, [node, rhs])
-        return node
-
-    def parse_power(self) -> ASTNode:
         node = self.parse_unary()
-        while self.current().type == "OP" and self.current().value == "^":
-            self.advance()
-            rhs = self.parse_unary()
-            node = Apply("pow", [node, rhs])
-        return node
+        while True:
+            if self.current().type == "OP" and self.current().value in ("*", "/"):
+                op = self.advance().value
+                rhs = self.parse_unary()
+                node = Apply("mult" if op == "*" else "div", [node, rhs])
+            elif _is_number(node) and self.current().type == "IDENT":
+                # "2π", "3x^2": implicit multiplication (ml:scale)
+                node = Apply("scale", [node, self.parse_power()])
+            else:
+                return node
 
     def parse_unary(self) -> ASTNode:
         if self.current().type == "OP" and self.current().value == "-":
+            nxt = self.tokens[self.pos + 1]
+            after = self.tokens[self.pos + 2] if nxt.type == "NUMBER" else None
+            if nxt.type == "NUMBER" and not (after.type == "OP" and after.value == "^") and after.type != "IDENT":
+                # "-1" is a negative literal (ml:real -1), as Prime stores typed numbers
+                self.advance()
+                self.advance()
+                return Real("-" + nxt.value)
             self.advance()
-            expr = self.parse_unary()
-            return Apply("neg", [expr])
-        return self.parse_postfix()
+            return Apply("neg", [self.parse_unary()])
+        return self.parse_power()
+
+    def parse_power(self) -> ASTNode:
+        node = self.parse_postfix()
+        if self.current().type == "OP" and self.current().value == "^":
+            self.advance()
+            rhs = self.parse_unary()  # right-associative; allows 2^-1
+            node = Apply("pow", [node, rhs])
+        return node
 
     def parse_postfix(self) -> ASTNode:
         node = self.parse_primary()
@@ -724,6 +767,14 @@ class Parser:
                 self.advance()
                 return Parens(node)
             raise SyntaxError(f"Expected ), got {self.current().value!r} at position {self.current().pos}")
+
+        if tok.type == "OP" and tok.value == "{":
+            self.advance()
+            node = self.parse_assign()
+            if self.current().type == "OP" and self.current().value == "}":
+                self.advance()
+                return node
+            raise SyntaxError(f"Expected }}, got {self.current().value!r} at position {self.current().pos}")
 
         if tok.type == "OP" and tok.value == "[":
             return self.parse_matrix()
@@ -963,7 +1014,7 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
             el.append(_ast_to_mathml(args[1]))
             return el
 
-        if op in ("plus", "minus", "mult", "div", "pow", "equal", "greaterThan"):
+        if op in ("plus", "minus", "mult", "scale", "div", "pow", "equal", "greaterThan"):
             el = _make_math("apply")
             el.append(_make_math(op))
             for a in args:
@@ -1044,7 +1095,12 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
         return el
 
     if isinstance(node, Eval):
-        return _ast_to_mathml(node.expr)
+        el = _make_math("eval")
+        el.append(_ast_to_mathml(node.expr))
+        uo = _make_math("unitOverride")
+        uo.append(_make_math("placeholder"))
+        el.append(uo)
+        return el
 
     raise ValueError(f"Unknown AST node type: {type(node)}")
 
