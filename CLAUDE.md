@@ -9,12 +9,13 @@ Converts Mathcad Prime `.mcdx` worksheets (ZIP/OPC package with XML math) into a
 ## Commands
 
 ```bash
-source .venv/bin/activate && pip install -r requirements.txt
+source .venv/bin/activate && pip install -r requirements-dev.txt
 python3 mcdx_converter.py unpack 5.57.mcdx /tmp/out/      # -> /tmp/out/worksheet.yaml + /tmp/out/assets/
-python3 mcdx_converter.py repack /tmp/out/ /tmp/out.mcdx
+python3 mcdx_converter.py repack /tmp/out/ /tmp/out.mcdx  # --allow-fallback: keep original math on parse errors
+python -m pytest                                          # single test: python -m pytest tests/test_notation.py -k region-16
 ```
 
-There is no test suite, linter or build config. `5.57.mcdx` is a real sample worksheet: use an unpack → repack → unpack round trip on it to check changes (compare the two `worksheet.yaml` files; parse failures print `Warning: Failed to parse math string`). Notation changes can be checked directly:
+No linter or build config. Tests use `5.57.mcdx` as the golden file (`tests/conftest.py` has `canonical()` = exclusive C14N for XML comparison). `tests/test_notation.py` round-trips every math region MathML → text → MathML; `KNOWN_GAPS` there are strict xfails, so when a notation fix makes one pass, remove its entry. Notation changes can also be checked directly:
 
 ```bash
 python3 -c "from math_notation import string_to_mathml, mathml_to_string as m; print(m(string_to_mathml('f(x) := sqrt(x)')))"
@@ -31,6 +32,10 @@ Three modules, flat layout:
   - string → AST: regex `tokenize` + recursive-descent `Parser` (`parse_assign` → `parse_arrow` → `parse_pipe` → `parse_equal` → add/mul/power/unary/postfix/primary); AST → MathML: `_ast_to_mathml`.
   - Public entry points: `mathml_to_string`, `string_to_mathml`.
 
-**Fallback design:** every math/text/plot region also stores its original XML (base64, `original_xml`) in the YAML. On repack, the edited `math_string` is re-parsed; if that fails, the original XML is used and a warning is printed. Unsupported constructs (programming blocks, units, plots) therefore survive round-trips without being editable — keep this fallback intact when changing either direction.
+**Repack fidelity:** repack uses the unpacked `assets/mathcad/worksheet.xml` as the reference. A region whose YAML matches `_region_to_dict(original)` (ignoring `original_xml`) is copied verbatim; in an edited region, parts that weren't edited (math string, text) are still taken from the original. If nothing changed, worksheet.xml is not rewritten at all (byte-identical). Edited math goes through `math_from_string`, which also copies `ml:id` attributes (`labels`, …) from the original via `transfer_id_attributes`, matching ids by name and occurrence. An unparseable edited string is a `RepackError` (exit 1, nothing written) unless `--allow-fallback`. The YAML `original_xml` (base64) is only the fallback when there is no matching region in assets. Unsupported constructs (programming blocks, units, plots) survive untouched as long as they aren't edited.
+
+**Nested regions:** inline math inside text lives at `region/text/regions/region`. Unpack lists every region flat (`.//region`, document order) and marks nested ones with `parent_region_id` (informational). Repack puts only top-level regions into `<regions>`; nested ones stay inside their parent's copy and edited ones are swapped in by region-id.
+
+**Namespaces:** Prime binds both the default namespace and `ws` to the worksheet namespace. lxml gives moved/appended elements the first matching declaration, so the output root is built with the default namespace declared first (otherwise every region becomes `ws:region`). Math elements are created with `nsmap={"ml": MATH_NS}` (`_make_math`) so they never get `ns0:`.
 
 **Adding an operator/construct** touches all four directions in `math_notation.py`: `mathml_to_ast`, `_ast_to_string` (plus `PRECEDENCE`/`INFIX_OPS` for infix ops), the tokenizer/`Parser`, and `_ast_to_mathml`. The string form must parse back to the same MathML, or round-trips silently fall back to `original_xml`. Update the notation table in `README.md` too.

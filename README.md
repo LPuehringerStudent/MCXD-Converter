@@ -46,7 +46,7 @@ Open `worksheet.yaml` in any text editor. Math regions appear as readable string
   math_string: f(x) := 1 / sqrt(2 * π) * e^(-(x^2 / 2))
 ```
 
-You can modify `math_string` directly. Supported notation includes:
+You can modify `math_string` directly. Math written inline in a text block appears as its own region with `parent_region_id` pointing at the text region; it stays inside that text on repack. Supported notation includes:
 
 | Notation | Meaning |
 |----------|---------|
@@ -63,7 +63,7 @@ You can modify `math_string` directly. Supported notation includes:
 | `v(2)` | Numeric evaluation |
 | `pi`, `e`, `inf`, `∞` | Constants |
 
-If the tool can't parse your modified math string, it will fall back to the preserved `original_xml` and print a warning.
+If the tool can't parse a modified math string, repack stops with an error and writes nothing. Pass `--allow-fallback` to keep that region's original math instead (with a warning).
 
 ### Repack to `.mcdx`
 
@@ -71,7 +71,7 @@ If the tool can't parse your modified math string, it will fall back to the pres
 python3 mcdx_converter.py repack output_directory/ output.mcdx
 ```
 
-The resulting `output.mcdx` is a valid Mathcad Prime document.
+The resulting `output.mcdx` is a valid Mathcad Prime document. Repack compares each region with the unpacked `assets/mathcad/worksheet.xml`: regions you did not edit are copied over verbatim, and if nothing was edited the worksheet is kept byte-for-byte. Edited math keeps the identifier labels (variable/constant) of the original.
 
 ## Example
 
@@ -87,8 +87,8 @@ python3 mcdx_converter.py repack my_sheet_edit/ my_sheet_modified.mcdx
 
 ## What is preserved
 
-- **Math regions**: Converted to editable strings; original XML is kept as fallback.
-- **Text regions**: Plain text is extracted and editable; original XAML formatting is preserved as fallback.
+- **Math regions**: Converted to editable strings. Unedited regions are written back exactly as they were.
+- **Text regions**: Plain text is extracted and editable; unedited text keeps its original XAML formatting.
 - **Plot regions**: Preserved exactly via original XML (plot editing is not yet supported in YAML).
 - **All other files** (settings, results, headers, footers, relationships): Copied unchanged from `assets/`.
 
@@ -96,7 +96,16 @@ python3 mcdx_converter.py repack my_sheet_edit/ my_sheet_modified.mcdx
 
 - Only a subset of Mathcad's math constructs are supported for editable round-trip. Complex programming (if/for/while), units, 3D plots, and embedded Excel components are preserved but not editable in YAML.
 - `result.xml` (cached calculation results) is preserved as-is. Mathcad Prime will recalculate the sheet if the cached results are stale.
-- Attribute ordering and XML indentation may differ from the original file, but the structural content is preserved.
+- Editing a math region rebuilds it from the text notation. Some constructs come back as an equivalent but differently encoded expression (for example `2π` as an explicit multiplication); `tests/test_notation.py` lists the known gaps.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests use `5.57.mcdx` as a golden file: an unedited round trip must be byte-identical, an edit may only change the edited region, and every math region must survive MathML → text → MathML. Regions that don't yet are listed in `KNOWN_GAPS` in `tests/test_notation.py` as strict xfails, so fixing one forces its entry to be removed.
 
 ## Files
 

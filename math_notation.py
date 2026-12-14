@@ -536,6 +536,19 @@ def tokenize(s: str) -> List[Token]:
 # Parser (recursive descent)
 # ---------------------------------------------------------------------------
 
+def _definition_lhs(node: ASTNode) -> ASTNode:
+    """``f(x, y) := ...`` defines a function: Prime stores the left side as
+    ``ml:function`` with ``boundVars``, not as a call."""
+    if (
+        isinstance(node, Apply)
+        and node.op != "call"
+        and node.args
+        and all(isinstance(a, Id) for a in node.args)
+    ):
+        return Function(node.op, [a.name for a in node.args])
+    return node
+
+
 class Parser:
     def __init__(self, tokens: List[Token]):
         self.tokens = tokens
@@ -566,7 +579,7 @@ class Parser:
         if self.current().type == "ASSIGN":
             self.advance()
             rhs = self.parse_assign()
-            return Define(node, rhs)
+            return Define(_definition_lhs(node), rhs)
         return node
 
     def parse_arrow(self) -> ASTNode:
@@ -773,7 +786,9 @@ def ast_to_mathml(node: ASTNode) -> etree._Element:
 
 
 def _make_math(tag: str) -> etree._Element:
-    return etree.Element(f"{{{MATH_NS}}}{tag}")
+    # Bind the "ml" prefix so detached elements serialize like Prime's output
+    # (and don't get an auto-generated "ns0" prefix).
+    return etree.Element(f"{{{MATH_NS}}}{tag}", nsmap={"ml": MATH_NS})
 
 
 def _ast_to_mathml(node: ASTNode) -> etree._Element:
@@ -1057,3 +1072,28 @@ def string_to_mathml(s: str) -> etree._Element:
     parser = Parser(tokens)
     ast = parser.parse()
     return ast_to_mathml(ast)
+
+
+def transfer_id_attributes(new: etree._Element, old: etree._Element) -> None:
+    """Copy ``ml:id`` attributes (``labels``, ``label-is-contextual``, ...) from
+    ``old`` onto ``new``, in place.
+
+    The text notation does not carry identifier labels, and Prime labels the
+    same name differently depending on position. The k-th occurrence of a name
+    in ``new`` therefore takes the attributes of the k-th occurrence of that
+    name in ``old``. Identifiers that have no counterpart keep the defaults.
+    """
+    id_tag = f"{{{MATH_NS}}}id"
+    old_by_name: dict = {}
+    for el in old.iter(id_tag):
+        old_by_name.setdefault(el.text, []).append(el)
+    seen: dict = {}
+    for el in new.iter(id_tag):
+        k = seen.get(el.text, 0)
+        seen[el.text] = k + 1
+        candidates = old_by_name.get(el.text, [])
+        if k < len(candidates):
+            src = candidates[k]
+            el.attrib.clear()
+            for key, value in src.attrib.items():
+                el.set(key, value)

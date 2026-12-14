@@ -1,0 +1,131 @@
+"""Golden round-trip tests: unpack -> (edit) -> repack against 5.57.mcdx."""
+
+import yaml
+
+from conftest import SAMPLE, canonical, read_zip, regions_by_id, repack
+from mcdx_utils import MATH_NS
+
+WORKSHEET = "mathcad/worksheet.xml"
+
+
+def _load(unpacked):
+    with open(unpacked / "worksheet.yaml", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def _save(unpacked, data):
+    with open(unpacked / "worksheet.yaml", "w", encoding="utf-8") as f:
+        yaml.dump(data, f, allow_unicode=True, sort_keys=False)
+
+
+def _region(data, math_string):
+    return next(r for r in data["regions"] if r.get("math_string") == math_string)
+
+
+def test_unedited_roundtrip_is_byte_identical(unpacked, tmp_path):
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    original, repacked = read_zip(SAMPLE), read_zip(str(out))
+    assert sorted(original) == sorted(repacked)
+    for name in original:
+        assert original[name] == repacked[name], name
+
+
+def test_edit_touches_only_the_edited_region(unpacked, tmp_path):
+    data = _load(unpacked)
+    region = _region(data, "N := [[33.18], [0]]")
+    region["math_string"] = "N := [[33.19], [0]]"
+    _save(unpacked, data)
+
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+
+    original = regions_by_id(read_zip(SAMPLE)[WORKSHEET])
+    repacked = regions_by_id(read_zip(str(out))[WORKSHEET])
+    assert list(original) == list(repacked)
+    edited = str(region["region_id"])
+    for rid in original:
+        if rid != edited:
+            assert canonical(original[rid]) == canonical(repacked[rid]), f"region {rid} changed"
+
+    reals = [e.text for e in repacked[edited].iter(f"{{{MATH_NS}}}real")]
+    assert "33.19" in reals and "33.18" not in reals
+
+
+def test_edited_region_keeps_identifier_labels(unpacked, tmp_path):
+    data = _load(unpacked)
+    region = _region(data, "f(x) := 1 / sqrt(2 * π) * e^(-(x^2 / 2))")
+    region["math_string"] = "f(x) := 1 / sqrt(2 * π) * e^(-(x^2 / 3))"
+    _save(unpacked, data)
+
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+
+    rid = str(region["region_id"])
+    before = regions_by_id(read_zip(SAMPLE)[WORKSHEET])[rid]
+    after = regions_by_id(read_zip(str(out))[WORKSHEET])[rid]
+    ids = lambda r: [(e.text, dict(e.attrib)) for e in r.iter(f"{{{MATH_NS}}}id")]
+    assert ids(before) == ids(after)
+    assert b"ns0:" not in read_zip(str(out))[WORKSHEET]
+
+
+def test_unparseable_edit_fails_without_writing(unpacked, tmp_path, capsys):
+    data = _load(unpacked)
+    _region(data, "N := [[33.18], [0]]")["math_string"] = "N := (("
+    _save(unpacked, data)
+
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 1
+    assert not out.exists()
+    assert "cannot parse math string" in capsys.readouterr().err
+
+
+def test_allow_fallback_keeps_original_math(unpacked, tmp_path, capsys):
+    data = _load(unpacked)
+    region = _region(data, "N := [[33.18], [0]]")
+    region["math_string"] = "N := (("
+    _save(unpacked, data)
+
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out), allow_fallback=True) == 0
+    assert "keeping the original math" in capsys.readouterr().out
+    rid = str(region["region_id"])
+    before = regions_by_id(read_zip(SAMPLE)[WORKSHEET])[rid]
+    after = regions_by_id(read_zip(str(out))[WORKSHEET])[rid]
+    assert canonical(before) == canonical(after)
+
+
+def _layout(worksheet_xml):
+    """(region-id, parent region-id) for every region, in document order."""
+    from lxml import etree
+    from mcdx_utils import WS_NS
+    root = etree.fromstring(worksheet_xml)
+    tag = f"{{{WS_NS}}}region"
+    return [
+        (r.get("region-id"), next((a.get("region-id") for a in r.iterancestors(tag)), None))
+        for r in root.iter(tag)
+    ]
+
+
+def test_edit_keeps_region_layout(unpacked, tmp_path):
+    data = _load(unpacked)
+    _region(data, "N := [[33.18], [0]]")["math_string"] = "N := [[33.19], [0]]"
+    _save(unpacked, data)
+
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    assert _layout(read_zip(str(out))[WORKSHEET]) == _layout(read_zip(SAMPLE)[WORKSHEET])
+
+
+def test_edited_inline_math_stays_in_its_text_region(unpacked, tmp_path):
+    data = _load(unpacked)
+    nested = next(r for r in data["regions"] if r.get("parent_region_id") and r["type"] == "math")
+    nested["math_string"] = "x"
+    _save(unpacked, data)
+
+    out = tmp_path / "out.mcdx"
+    assert repack(str(unpacked), str(out)) == 0
+    worksheet = read_zip(str(out))[WORKSHEET]
+    assert _layout(worksheet) == _layout(read_zip(SAMPLE)[WORKSHEET])
+    region = regions_by_id(worksheet)[str(nested["region_id"])]
+    assert [e.text for e in region.iter(f"{{{MATH_NS}}}id")] == ["x"]

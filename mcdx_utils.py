@@ -45,9 +45,9 @@ def parse_xml(xml_bytes: bytes) -> etree._Element:
     return etree.fromstring(xml_bytes)
 
 
-def to_xml_bytes(elem: etree._Element, declaration: bool = True) -> bytes:
+def to_xml_bytes(elem: etree._Element, declaration: bool = True, pretty: bool = True) -> bytes:
     """Serialize an lxml element to XML bytes."""
-    xml_str = etree.tostring(elem, pretty_print=True, xml_declaration=declaration, encoding="UTF-8")
+    xml_str = etree.tostring(elem, pretty_print=pretty, xml_declaration=declaration, encoding="UTF-8")
     return xml_str
 
 
