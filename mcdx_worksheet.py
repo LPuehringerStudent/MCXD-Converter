@@ -6,6 +6,8 @@
     new_id = ws.add_math("z := 5", after="11")
     ws.save("sheet-edited.mcdx")
 
+    Worksheet.new("fresh.mcdx")       # blank worksheet, written by save()
+
 Guarantees:
 - Unedited content is kept verbatim. Saving an unedited worksheet writes the
   original file bytes.
@@ -18,6 +20,7 @@ Guarantees:
 import copy
 import io
 import os
+from math import ceil
 import tempfile
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,15 +38,22 @@ from mcdx_regions import (
     worksheet_root,
     _make_xaml_flowdoc,
 )
+from mcdx_blank import blank_package
+from mcdx_layout import math_size, text_size, text_width, value_heights
 from mcdx_utils import WS_NS, XAML_NS, parse_xml, to_xml_bytes
 from mcdx_xaml import text_lookup
 
 WORKSHEET_XML = "mathcad/worksheet.xml"
 
-# Placement of new regions, in Prime's units (1/96 inch).
-NEW_REGION_GAP = 10.0
-NEW_REGION_WIDTH = "100"
-NEW_REGION_HEIGHT = "20"
+# Placement of new regions, in Prime's units (1/96 inch). Prime's own layout
+# puts regions on a 5 mm grid; new ones go to the first grid line at least
+# NEW_REGION_GAP below the region above.
+GRID = 96 / 2.54 * 0.5
+NEW_REGION_GAP = 4.0
+
+
+def _num(value: float) -> str:
+    return repr(round(value, 6))
 
 
 def _ws(tag: str) -> str:
@@ -67,6 +77,14 @@ class Worksheet:
         self.dirty = False      # edits not saved yet
 
     # -- loading ----------------------------------------------------------
+
+    @classmethod
+    def new(cls, path: str) -> "Worksheet":
+        """An empty worksheet (Prime's default settings) that :meth:`save`
+        writes to ``path``. Nothing is written until then."""
+        ws = cls.from_bytes(blank_package(), path)
+        ws.dirty = True
+        return ws
 
     @classmethod
     def open(cls, path: str) -> "Worksheet":
@@ -157,7 +175,8 @@ class Worksheet:
         region, at the top level.
         """
         math_inner = self._parse(text, "", None)
-        region = self._new_region(after)
+        values = value_heights(m[0] for m in self._root.iter(_ws("math")) if len(m))
+        region = self._new_region(after, math_size(math_inner, values))
         etree.SubElement(region, _ws("math")).append(math_inner)
         return region.get("region-id")
 
@@ -181,17 +200,21 @@ class Worksheet:
             if model_text.get("is-text-block"):
                 text_attrs["is-text-block"] = model_text.get("is-text-block")
             width, left = model.get("width"), model.get("left")
-        region = self._new_region(after, width=width, left=left)
+        flowdoc = _make_xaml_flowdoc(text, fd_attrs)
+        if width is None:
+            width = _num(text_width(flowdoc))
+        region = self._new_region(after, text_size(flowdoc, float(width)), width=width, left=left)
         text_el = etree.SubElement(region, _ws("text"))
         for key, value in text_attrs.items():
             text_el.set(key, value)
-        text_el.append(_make_xaml_flowdoc(text, fd_attrs))
+        text_el.append(flowdoc)
         return region.get("region-id")
 
-    def _new_region(self, after: Optional[str], width: Optional[str] = None,
+    def _new_region(self, after: Optional[str], size: Tuple[float, float], width: Optional[str] = None,
                     left: Optional[str] = None) -> etree._Element:
-        """An empty top-level region with a fresh id, inserted below ``after``
-        (or the last region); nested ``after`` resolves to its top-level parent."""
+        """An empty top-level region with a fresh id and estimated ``size``
+        (actualWidth, actualHeight), inserted below ``after`` (or the last
+        region); nested ``after`` resolves to its top-level parent."""
         regions_el = self._root.find(_ws("regions"))
         if regions_el is None:
             regions_el = etree.SubElement(self._root, _ws("regions"))
@@ -206,15 +229,16 @@ class Worksheet:
         region = etree.Element(_ws("region"))
         region.set("region-id", new_id)
         if anchor is not None:
-            top = float(anchor.get("top", "0")) + float(anchor.get("actualHeight", "0")) + NEW_REGION_GAP
+            bottom = float(anchor.get("top", "0")) + float(anchor.get("actualHeight", "0")) + NEW_REGION_GAP
+            top = ceil(bottom / GRID - 1e-6) * GRID
             left = left or anchor.get("left", "0")
         else:
-            top, left = 0.0, left or "0"
+            top, left = GRID, left or "0"
         if width is not None:
             region.set("width", width)
-        region.set("actualWidth", width or NEW_REGION_WIDTH)
-        region.set("actualHeight", NEW_REGION_HEIGHT)
-        region.set("top", repr(top))
+        region.set("actualWidth", _num(size[0]))
+        region.set("actualHeight", _num(size[1]))
+        region.set("top", _num(top))
         region.set("left", left)
 
         if anchor is not None:

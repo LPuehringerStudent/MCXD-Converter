@@ -23,6 +23,7 @@ from lxml import etree
 from mcdx_regions import RepackError
 from mcdx_results import results_by_region
 from mcdx_schema import SchemaUnavailable, validate_package
+from mcdx_script import worksheet_from_script
 from mcdx_utils import WS_NS
 from mcdx_worksheet import Worksheet
 from math_notation import mathml_to_string, string_to_mathml
@@ -30,6 +31,8 @@ from math_notation import mathml_to_string, string_to_mathml
 INSTRUCTIONS = """\
 Edit Mathcad Prime worksheets (.mcdx). Workflow: open_worksheet -> list_regions ->
 read_region / edit_math / edit_text / add_math / add_text / delete_region -> save_worksheet.
+new_worksheet starts an empty worksheet instead (optionally filled from a script of
+math and text lines in one call); it exists on disk once save_worksheet writes it.
 verify_in_prime calculates the worksheet in Mathcad Prime and returns the values of
 "=" evaluations and Prime's error messages.
 validate_worksheet checks the current state against Mathcad Prime's own XML schemas
@@ -218,6 +221,26 @@ def open_worksheet(path: str) -> Opened:
     return {"path": _key(path), "regions": len(ws.regions()), "dirty": ws.dirty}
 
 
+@server.tool(annotations=EDIT)
+def new_worksheet(path: str, script: Optional[str] = None, overwrite: bool = False) -> Opened:
+    """Start a new, empty worksheet (Prime's default settings) that will be saved
+    to ``path`` (absolute, .mcdx). ``script`` fills it in one go, one region per
+    line from top to bottom: math in the text notation, or text when the line
+    starts with " (consecutive " lines are one text region, a blank line ends it;
+    lines starting with # are ignored). Example: '" Free fall\ng := 9.81\ng * 2 ='.
+    Nothing is written until save_worksheet; afterwards edit it like any open
+    worksheet. If ``path`` already exists this refuses unless overwrite=true (and
+    save_worksheet then needs overwrite=true too)."""
+    key = _key(path)
+    if key in SESSIONS:
+        raise ToolError(f"{key} is already open; close_worksheet it first")
+    if os.path.exists(key) and not overwrite:
+        raise ToolError(f"{key} already exists; open_worksheet it, choose another path or pass overwrite=true")
+    ws = _run(worksheet_from_script, script, key) if script else Worksheet.new(key)
+    SESSIONS[key] = ws
+    return {"path": key, "regions": len(ws.regions()), "dirty": ws.dirty}
+
+
 @server.tool(annotations=READ_ONLY)
 def list_regions(path: str) -> RegionList:
     """List all regions in document order: id, type (math/text/plot/unknown),
@@ -265,7 +288,7 @@ def add_text(path: str, text: str, after: Optional[str] = None, like: Optional[s
     """Add a text region below region ``after`` (default: at the end); one paragraph
     per line. ``like``: id of a text region whose formatting and left edge to copy
     (e.g. an existing section heading); otherwise Prime's default text style.
-    Prime sizes regions itself when it opens the file. Returns its id."""
+    Returns its id."""
     ws = _sheet(path)
     rid = _run(ws.add_text, text, after, like)
     return {"region_id": rid, "region": _summary(ws.region(rid)), "dirty": ws.dirty}

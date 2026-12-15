@@ -42,7 +42,7 @@ async def test_tools_are_listed():
         names = {t.name for t in (await client.list_tools()).tools}
     assert {"open_worksheet", "list_regions", "read_region", "edit_math", "edit_text", "add_math",
             "delete_region", "check_math", "notation_help", "save_worksheet", "close_worksheet",
-            "add_text", "validate_worksheet"} <= names
+            "add_text", "validate_worksheet", "new_worksheet"} <= names
 
 
 async def test_open_list_read(sheet):
@@ -247,3 +247,47 @@ async def test_verify_in_prime_symbolic_and_keyword_forms(sheet):
     assert results[ids["root(h(t), t, 0, 3) ="]]["value"].startswith("1.414")
     assert results[ids["t.max * 2 ="]]["value"] == "8"
     assert results[ids["g(2, 3) ="]]["value"] == "5"
+
+
+async def test_new_worksheet_from_script(tmp_path):
+    mcdx_mcp.SESSIONS.clear()
+    path = str(tmp_path / "new.mcdx")
+    opened = (await call("new_worksheet", path=path, script='" Free fall\ng := 9.81\ng * 2 =')).structured_content
+    assert opened == {"path": path, "regions": 3, "dirty": True}
+    assert not (tmp_path / "new.mcdx").exists()
+    regions = (await call("list_regions", path=path)).structured_content["regions"]
+    assert [(r["type"], r["content"]) for r in regions] == [("text", "Free fall"), ("math", "g := 9.81"),
+                                                             ("math", "g * 2 =")]
+    await call("add_math", path=path, math="g / 2 =")
+    saved = (await call("save_worksheet", path=path)).structured_content
+    assert saved["saved_to"] == path
+    assert [r["math_string"] for r in Worksheet.open(path).regions()[1:]] == ["g := 9.81", "g * 2 =", "g / 2 ="]
+
+
+async def test_new_worksheet_empty(tmp_path):
+    mcdx_mcp.SESSIONS.clear()
+    path = str(tmp_path / "empty.mcdx")
+    assert (await call("new_worksheet", path=path)).structured_content["regions"] == 0
+    await call("save_worksheet", path=path)
+    assert Worksheet.open(path).regions() == []
+
+
+async def test_new_worksheet_refuses_existing_or_open(sheet, tmp_path):
+    result = await call("new_worksheet", path=sheet)
+    assert result.is_error and "already exists" in _error_text(result)
+    replaced = await call("new_worksheet", path=sheet, overwrite=True)
+    assert not replaced.is_error
+    result = await call("new_worksheet", path=sheet, overwrite=True)
+    assert result.is_error and "already open" in _error_text(result)
+    result = await call("save_worksheet", path=sheet)
+    assert result.is_error and "already exists" in _error_text(result)  # still needs overwrite
+    await call("save_worksheet", path=sheet, overwrite=True)
+    assert Worksheet.open(sheet).regions() == []
+
+
+async def test_new_worksheet_bad_script(tmp_path):
+    mcdx_mcp.SESSIONS.clear()
+    path = str(tmp_path / "bad.mcdx")
+    result = await call("new_worksheet", path=path, script="a := 1\nb := := 2")
+    assert result.is_error and "line 2:" in _error_text(result)
+    assert path not in mcdx_mcp.SESSIONS

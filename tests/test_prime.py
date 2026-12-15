@@ -90,3 +90,28 @@ def test_added_text_regions_survive_prime(tmp_path):
     texts = [r.get("text") for r in Worksheet.open(result.resaved_path).regions() if r["type"] == "text"]
     assert "7) Value at x = 1" in texts
     assert "plain note\nsecond line" in texts
+
+
+def test_new_worksheet_calculates_in_prime(tmp_path):
+    """A worksheet built from nothing loads, calculates, and its regions don't
+    overlap once Prime has rendered them at their real sizes."""
+    from lxml import etree
+    import zipfile
+    from mcdx_results import results_by_region
+    from mcdx_script import worksheet_from_script
+    from mcdx_utils import WS_NS
+    ws = worksheet_from_script(
+        '" Free fall\n" no air resistance\ng := 9.81\nM := [[1, 2], [3, 4], [5, 6]]\n'
+        "h(t) := {g * t^2} / 2\nh(3) =\nM * 2 =\nd(t) := derivative(h(t), t)\nd(2) =\n",
+        str(tmp_path / "new.mcdx"))
+    ws.save()
+    result = check_in_prime(ws.path, keep_dir=str(tmp_path / "prime"))
+    assert result.loaded and result.saved and result.pending == 0, result.log
+    values = {r.value for r in results_by_region(result.resaved_path).values() if r.value}
+    assert {"44.145", "[[2, 4], [6, 8], [10, 12]]"} <= values
+    assert any(v.startswith("19.62") for v in values)
+    root = etree.fromstring(zipfile.ZipFile(result.resaved_path).read("mathcad/worksheet.xml"))
+    boxes = [(float(r.get("top")), float(r.get("actualHeight"))) for r in root.find(f"{{{WS_NS}}}regions")]
+    assert len(boxes) == 8
+    for (top, height), (next_top, _h) in zip(boxes, boxes[1:]):
+        assert next_top >= top + height - 1, boxes

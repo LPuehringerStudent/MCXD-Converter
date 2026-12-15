@@ -2,7 +2,8 @@
 
     mcdx unpack  sheet.mcdx dir/          worksheet.yaml + assets/ for editing
     mcdx repack  dir/ sheet.mcdx          and back (--allow-fallback, see README)
-    mcdx show    sheet.mcdx               one line per region, readable
+    mcdx new     sheet.mcdx [--from F]    new worksheet, empty or from a script
+    mcdx show    sheet.mcdx [--script]    one line per region, readable
     mcdx stats   PATH... [--json]         notation coverage over worksheets
     mcdx validate PATH...                 check against Prime's own XML schemas
 """
@@ -19,8 +20,9 @@ from typing import Any, Dict, List, Optional
 from lxml import etree
 
 from mcdx_converter import cmd_repack, cmd_unpack
-from mcdx_regions import math_from_string
+from mcdx_regions import RepackError, math_from_string
 from mcdx_schema import SchemaUnavailable, validate_package
+from mcdx_script import worksheet_from_script, worksheet_to_script
 from mcdx_utils import WS_NS
 from mcdx_worksheet import Worksheet
 from math_notation import mathml_to_string
@@ -47,8 +49,36 @@ def format_region(region: Dict[str, Any]) -> str:
 
 def cmd_show(args: argparse.Namespace) -> int:
     ws = Worksheet.open(args.file)
+    if args.script:
+        sys.stdout.write(worksheet_to_script(ws))
+        return 0
     for region in ws.regions():
         print(format_region(region))
+    return 0
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    """Create a worksheet, empty or from a script (see mcdx_script)."""
+    if os.path.exists(args.output) and not args.force:
+        print(f"Error: {args.output} already exists (use --force to replace it)", file=sys.stderr)
+        return 1
+    if args.script is None:
+        ws = Worksheet.new(args.output)
+    else:
+        if args.script == "-":
+            script = sys.stdin.read()
+        else:
+            with open(args.script, encoding="utf-8-sig") as f:
+                script = f.read()
+        try:
+            ws = worksheet_from_script(script, args.output)
+        except RepackError as e:
+            print(f"Error: {args.script}: nothing written:\n{e}", file=sys.stderr)
+            return 1
+    ws.save(overwrite=args.force)
+    n = len(ws.regions())
+    print(f"Created {args.output} ({n} region{'s' if n != 1 else ''})")
+    _warn_schema(args.output)
     return 0
 
 
@@ -164,15 +194,21 @@ def cmd_repack_checked(args: argparse.Namespace) -> int:
     a Prime install is there to provide them)."""
     status = cmd_repack(args)
     if status == 0:
-        try:
-            issues = validate_package(args.output)
-        except SchemaUnavailable:
-            return status
-        if issues:
-            print(f"Warning: {args.output} does not match Prime's schema; Prime may refuse it:", file=sys.stderr)
-            for issue in issues:
-                print(f"  {issue}", file=sys.stderr)
+        _warn_schema(args.output)
     return status
+
+
+def _warn_schema(path: str) -> None:
+    """Warn on stderr if ``path`` doesn't match Prime's schemas (only when a
+    Prime install is there to provide them)."""
+    try:
+        issues = validate_package(path)
+    except SchemaUnavailable:
+        return
+    if issues:
+        print(f"Warning: {path} does not match Prime's schema; Prime may refuse it:", file=sys.stderr)
+        for issue in issues:
+            print(f"  {issue}", file=sys.stderr)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -192,8 +228,17 @@ def build_parser() -> argparse.ArgumentParser:
                         "(with a warning) instead of failing")
     p.set_defaults(func=cmd_repack_checked)
 
+    p = sub.add_parser("new", help="create a worksheet, empty or from a script of math and text lines")
+    p.add_argument("output", help="the .mcdx file to create")
+    p.add_argument("--from", dest="script", metavar="SCRIPT",
+                   help='script file ("-" for stdin): one math region per line, lines starting with " are text')
+    p.add_argument("--force", action="store_true", help="replace the output file if it exists")
+    p.set_defaults(func=cmd_new)
+
     p = sub.add_parser("show", help="print a worksheet as text, one line per region")
     p.add_argument("file", help=".mcdx file")
+    p.add_argument("--script", action="store_true",
+                   help="print math and text as a script that mcdx new --from reads")
     p.set_defaults(func=cmd_show)
 
     p = sub.add_parser("stats", help="notation coverage report over .mcdx files or directories")

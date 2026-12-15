@@ -48,7 +48,29 @@ mcdx show input.mcdx
   [15] math: f''(0) -> -sqrt(2) / (2 * sqrt(π))
 ```
 
-Inline math inside a text block is indented under it.
+Inline math inside a text block is indented under it. `mcdx show --script` prints the math and text as a script (below) instead.
+
+### Create a worksheet
+
+```bash
+mcdx new empty.mcdx                    # blank worksheet, Prime's default settings
+mcdx new fall.mcdx --from fall.txt     # built from a script ("-" reads stdin)
+```
+
+A script lists the regions from top to bottom, one per line: math in the [text notation](#edit-the-worksheet), or text when the line starts with `"` (as when you type `"` in Prime). Consecutive `"` lines are one text region with one paragraph each; a blank line ends it. Lines starting with `#` are ignored.
+
+```
+" Free fall
+" (no air resistance)
+g := 9.81
+h(t) := g * t^2 / 2
+" Height after 3 s
+h(3) =
+```
+
+Nothing is written if a line doesn't parse; every bad line is reported with its number. Existing files are only replaced with `--force`. New regions are stacked on Prime's 5 mm grid, sized by an estimate from their math (fractions, matrices, derivatives, keyword lists and `=` results that show a matrix are taller), so they don't overlap; Prime replaces the estimates with the real sizes when it saves. Write `expr ->` to let Prime fill in a symbolic result.
+
+`mcdx show --script sheet.mcdx > sheet.txt` goes the other way. A script holds only math and text: plots become comments, and layout and text formatting are not part of it.
 
 ### Diff worksheets in git
 
@@ -181,6 +203,7 @@ Or in an MCP config file:
 | Tool | What it does |
 |------|--------------|
 | `open_worksheet(path)` | open a `.mcdx` (absolute path) |
+| `new_worksheet(path, script?, overwrite?)` | start a blank worksheet for `path`, optionally filled from a script (see "Create a worksheet") in one call; written by `save_worksheet` |
 | `list_regions(path)` | id, type, parent (for inline math) and content of every region |
 | `read_region(path, region_id)` | all fields of one region |
 | `edit_math(path, region_id, math)` | replace an expression; fails cleanly if it doesn't parse |
@@ -211,6 +234,14 @@ ws.add_text("7) Summary", after=new_id, like="21")  # formatted like heading 21
 ws.set_text("0", "Results")
 ws.delete("12")                              # inline math inside text can't be deleted alone
 ws.save("sheet-edited.mcdx")                 # existing files need overwrite=True
+
+new = Worksheet.new("fresh.mcdx")            # blank; nothing written until save()
+new.add_math("x := 3")
+new.save()
+
+from mcdx_script import worksheet_from_script, worksheet_to_script
+worksheet_from_script('" Title\nx := 3\nx^2 =', "from-script.mcdx").save()
+print(worksheet_to_script(Worksheet.open("sheet.mcdx")))
 ```
 
 Saving to another path works like "Save As": `ws.path` becomes that path. Prime renumbers region ids in document order when it saves, so ids are only stable within one file version.
@@ -249,6 +280,8 @@ MCDX_PRIME=1 python -m pytest -m prime
 
 Configuration lives in environment variables: `MCDX_WINE` (Wine binary, default `/opt/wine-cachyos/bin/wine`), `WINEPREFIX` (default `~/.local/share/wineprefixes/mathcad`) and `MCDX_PRIME_DIR`. When Prime re-saves a file it rewrites every part and re-lays out regions, so compare math content (`math_by_region`) against Prime's re-save of the original, not against the original bytes.
 
+Known problem of Prime 12 under Wine: calculating a matrix inverse (`M^{-1} =`) crashes Prime ("internal error in the .NET Runtime", exit code 0xc0000025), whatever the file looks like. Keep inverses out of files checked this way; `check_in_prime` then reports `RPC call failed` and Prime has to be restarted.
+
 ## Files
 
 - `mcdx_converter.py` — Main CLI tool (unpack / repack)
@@ -256,4 +289,5 @@ Configuration lives in environment variables: `MCDX_WINE` (Wine binary, default 
 - `mcdx_utils.py` — ZIP/OPC and XML helpers
 - `mcdx_schema.py` — validation against the XSDs embedded in the installed Prime
 - `mcdx_results.py` — calculated values and errors stored in `mathcad/result.xml`
+- `mcdx_blank.py`, `mcdx_layout.py`, `mcdx_script.py` — blank worksheets, size estimates for new regions, scripts
 - `prime_check.py`, `prime_harness/` — end-to-end check in Mathcad Prime (Wine + automation API)
