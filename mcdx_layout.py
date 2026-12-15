@@ -53,6 +53,18 @@ def _height(e: etree._Element, values: Dict[str, float]) -> float:
     if tag == "eval" and kids:
         referenced = [values.get(i.text or "", 0.0) for i in kids[0].iter(f"{{{MATH_NS}}}id")]
         return max([h(k) for k in kids] + referenced)
+    if tag == "program":  # statements stacked, one per line
+        return sum(h(k) for k in kids) + 2.0 * max(0, len(kids) - 1) + 4.0
+    if tag in ("then", "else", "test", "lowerBound", "upperBound"):
+        return max((h(k) for k in kids), default=LINE)
+    if tag == "if":  # "if test" and its block, then each elseif/else
+        return sum(h(k) for k in kids if _name(k) in ("then", "elseif", "else")) + 2.0 * len(kids)
+    if tag == "elseif":
+        return sum(h(k) for k in kids)
+    if tag in ("for", "while"):  # header line, then the block
+        return LINE + h(kids[-1]) if kids else LINE
+    if tag == "tryCatch":
+        return sum(h(k) for k in kids)
     if tag == "matrix":
         rows = int(e.get("rows", "1") or 1)
         tallest = max((h(k) for k in kids), default=LINE)

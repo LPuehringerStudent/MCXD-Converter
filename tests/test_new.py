@@ -192,3 +192,28 @@ def test_cli_new_bad_script_writes_nothing(tmp_path, capsys):
     assert main(["new", str(out), "--from", str(script)]) == 1
     assert "line 2:" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_inserting_pushes_the_regions_below_down(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    before = {rid: top for rid, top in _tops(ws).items()}
+    new = ws.add_text("note one\nnote two", after="11")
+    after = _tops(ws)
+    new_bottom = after[new] + float(ws._find(new).get("actualHeight"))
+    assert after["12"] >= new_bottom  # the next heading moved below the note
+    shift = after["12"] - before["12"]
+    assert shift / GRID == pytest.approx(round(shift / GRID))  # still on the grid
+    assert all(after[r] - before[r] == pytest.approx(shift) for r in before if before[r] > before["11"])
+    assert all(after[r] == before[r] for r in before if before[r] <= before["11"])  # above and beside: unchanged
+
+
+def test_appending_moves_nothing(tmp_path):
+    ws = Worksheet.open(SAMPLE)
+    before = _tops(ws)
+    ws.add_math("z := 1")
+    assert {r: t for r, t in _tops(ws).items() if r in before} == before
+
+
+def _tops(ws):
+    root = etree.fromstring(zipfile.ZipFile(io.BytesIO(ws.to_bytes())).read("mathcad/worksheet.xml"))
+    return {r.get("region-id"): float(r.get("top")) for r in root.find(f"{{{WS_NS}}}regions")}

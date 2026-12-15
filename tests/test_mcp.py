@@ -291,3 +291,50 @@ async def test_new_worksheet_bad_script(tmp_path):
     result = await call("new_worksheet", path=path, script="a := 1\nb := := 2")
     assert result.is_error and "line 2:" in _error_text(result)
     assert path not in mcdx_mcp.SESSIONS
+
+
+@pytest.mark.prime
+async def test_units_ranges_programs_in_prime(tmp_path):
+    """A worksheet written in the notation alone: Prime keeps every region as
+    written and calculates what the notation says."""
+    import os
+
+    import prime_check
+    if os.environ.get("MCDX_PRIME") != "1" or not prime_check.prime_available():
+        pytest.skip("set MCDX_PRIME=1 and install Mathcad Prime under Wine")
+    mcdx_mcp.SESSIONS.clear()
+    path = str(tmp_path / "programs.mcdx")
+    script = "\n".join([
+        "s := 5km", "t := 20min", "s / t =", "s / t = _ km/hr", "m := 3kg", "m * g =",
+        "j := 0, 0.5..2", "j =",
+        "f(x) := {if x > 0 {x} else {-x}}", "f(-3) =",
+        "sum(n) := {t ← 0; for k ∈ 1..n {t ← t + k}; t}", "sum(4) =",
+        "w(n) := {k ← 0; while k * k < n {k ← k + 1}; k}", "w(10) =",
+        "b(n) := {t ← 0; for k ∈ 1..10 {if k > n {break}; t ← t + k}; t}", "b(3) =",
+        "e(x) := {try {1 / x} catch {5}}", "e(0) =",
+        "inside(x) := {if x ≥ 0 ∧ x ≤ 1 ∨ ¬(x ≠ 5) {1} else {0}}", "inside(5) =",
+        'h(x) := {if x < 0 {error("negative")}; sqrt(x)}', "h(-1) =",
+    ])
+    await call("new_worksheet", path=path, script=script)
+    result = (await call("verify_in_prime", path=path)).structured_content
+    assert result["loaded"] and result["pending"] == 0, result
+    assert result["changed_by_prime"] == []
+    values = {r["math"]: r["value"] or r["error"] for r in result["results"]}
+    assert values == {
+        "s / t =": "4.166666666666667 m/s", "s / t = _ km / hr": "15", "m * g =": "29.41995 N",
+        "j =": "[[0], [0.5], [1], [1.5], [2]]", "f(-3) =": "3", "sum(4) =": "10", "w(10) =": "4",
+        "b(3) =": "6", "e(0) =": "5", "inside(5) =": "1", "h(-1) =": "negative",
+    }
+
+
+@pytest.mark.prime
+async def test_verify_in_prime_compares_text(sheet):
+    import os
+
+    import prime_check
+    if os.environ.get("MCDX_PRIME") != "1" or not prime_check.prime_available():
+        pytest.skip("set MCDX_PRIME=1 and install Mathcad Prime under Wine")
+    await call("edit_text", path=sheet, region_id="0", text="Normal distribution")
+    await call("add_text", path=sheet, text="note one\nnote two", after="11")
+    result = (await call("verify_in_prime", path=sheet)).structured_content
+    assert result["loaded"] and result["changed_by_prime"] == [], result["changed_by_prime"]

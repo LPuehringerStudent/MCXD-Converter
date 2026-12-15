@@ -41,7 +41,11 @@ def _value(result: etree._Element) -> Optional[str]:
 def _error(data: etree._Element) -> Optional[str]:
     messages = []
     for err in data.iter(f"{{{RESULT_NS}}}engineError"):
-        message = err.findtext(f"{{{RESULT_NS}}}resource-string") or err.findtext(f"{{{RESULT_NS}}}errorCode")
+        code = err.findtext(f"{{{RESULT_NS}}}errorCode") or ""
+        message = err.findtext(f"{{{RESULT_NS}}}resource-string") or code
+        if "{0}" in message and "\t" in code:
+            # error("text") in a program: the code is "user%_error<TAB>text"
+            message = message.replace("{0}", code.split("\t", 1)[1])
         if message:
             messages.append(message.strip())
     return "; ".join(messages) or None

@@ -11,8 +11,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from lxml import etree
 
 from mcdx_utils import MATH_NS, WS_NS, XAML_NS, WORKSHEET_NSMAP, parse_xml, to_xml_bytes
-from mcdx_xaml import flowdocument_text
-from math_notation import mathml_to_string, string_to_mathml, transfer_id_attributes, transfer_integral_algorithms
+from mcdx_xaml import edit_paragraphs, flowdocument_text
+from math_notation import (id_name, mathml_to_string, string_to_mathml, transfer_id_attributes,
+                           transfer_integral_algorithms)
 
 
 def _get_text_from_xaml(elem: etree._Element) -> str:
@@ -22,14 +23,30 @@ def _get_text_from_xaml(elem: etree._Element) -> str:
 
 def _make_xaml_flowdoc(text: str, attrs: Optional[Dict[str, str]] = None) -> etree._Element:
     """Create a XAML FlowDocument element with the given text."""
-    nsmap = {None: XAML_NS}
-    fd = etree.Element(f"{{{XAML_NS}}}FlowDocument", nsmap=nsmap)
-    if attrs:
-        for k, v in attrs.items():
-            fd.set(k, v)
+    return edited_flowdoc(text, None, None, attrs)
+
+
+def edited_flowdoc(text: str, placeholder: Optional[etree._Element], package_doc: Optional[etree._Element],
+                   attrs: Optional[Dict[str, str]] = None) -> etree._Element:
+    """The placeholder FlowDocument for a text region whose text becomes ``text``
+    (one paragraph per line). The current content (the placeholder's, if it
+    has any, else the XAML package's ``package_doc``) is reused: unedited
+    paragraphs and characters keep their formatting. The placeholder's own
+    attributes (font, colours) are kept, or ``attrs`` when there is none."""
+    fd = etree.Element(f"{{{XAML_NS}}}FlowDocument", nsmap={None: XAML_NS})
+    for k, v in (dict(placeholder.attrib) if placeholder is not None else attrs or {}).items():
+        fd.set(k, v)
+    if text:  # keep spaces at the ends of runs (Prime's packages do the same)
+        fd.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    if placeholder is not None and len(placeholder):
+        old = list(placeholder)
+    elif package_doc is not None:
+        old = list(package_doc)
+    else:
+        old = []
     if text:
-        for line in text.split("\n"):
-            etree.SubElement(fd, f"{{{XAML_NS}}}Paragraph").text = line
+        for block in edit_paragraphs(old, text):
+            fd.append(block)
     return fd
 
 
@@ -187,22 +204,30 @@ def _label_defined_ids(math: etree._Element) -> None:
     """Give identifiers being defined Prime's default label, ``labels="*"``.
 
     That is what Prime 12 writes for a new definition: the defined name, a
-    function's name and parameters, and an indexed variable's base. Ids that
+    function's name and parameters, and an indexed variable's base; inside
+    programs also local definitions and ``for`` variables, and the unit names
+    of a unit override (``x = _ km/hr``). Ids that
     already carry labels (taken over from the original) are left alone.
     """
-    if math.tag != f"{{{MATH_NS}}}define" or not len(math):
-        return
-    lhs = math[0]
-    tag = etree.QName(lhs).localname
-    if tag == "id":
-        ids = [lhs]
-    elif tag == "function":
-        ids = list(lhs.iter(f"{{{MATH_NS}}}id"))
-    elif tag == "apply" and len(lhs) > 1 and etree.QName(lhs[0]).localname == "indexer" \
-            and etree.QName(lhs[1]).localname == "id":
-        ids = [lhs[1]]
-    else:
-        ids = []
+    ids = []
+    defining = [math] if math.tag in (f"{{{MATH_NS}}}define", f"{{{MATH_NS}}}globalDefine") else []
+    defining += list(math.iter(f"{{{MATH_NS}}}localDefine", f"{{{MATH_NS}}}for"))
+    for definition in defining:
+        if not len(definition):
+            continue
+        lhs = definition[0]
+        tag = etree.QName(lhs).localname
+        if tag == "id":
+            ids.append(lhs)
+        elif tag == "function":
+            ids += list(lhs.iter(f"{{{MATH_NS}}}id"))
+        elif tag == "apply" and len(lhs) > 1 and etree.QName(lhs[0]).localname == "indexer" \
+                and etree.QName(lhs[1]).localname == "id":
+            ids.append(lhs[1])
+        elif tag == "matrix":  # [a, b] ← ...
+            ids += [c for c in lhs if etree.QName(c).localname == "id"]
+    for override in math.iter(f"{{{MATH_NS}}}unitOverride"):  # the units of "x = _ km"
+        ids += list(override.iter(f"{{{MATH_NS}}}id"))
     for el in ids:
         if "labels" not in el.attrib:
             attrs = list(el.attrib.items())
@@ -212,15 +237,34 @@ def _label_defined_ids(math: etree._Element) -> None:
                 el.set(k, v)
 
 
+def defined_functions(maths) -> set:
+    """Names of the functions these math elements define (``f(x) := ...``)."""
+    names = set()
+    for m in maths:
+        for tag in ("define", "globalDefine"):
+            for d in m.iter(f"{{{MATH_NS}}}{tag}"):
+                if len(d) and etree.QName(d[0]).localname == "function":
+                    head = d[0].find(f"{{{MATH_NS}}}id")
+                    if head is not None:
+                        names.add(id_name(head))
+    return names
+
+
 def math_from_string(
-    math_str: str, math_tag: str = "", original: Optional[etree._Element] = None
+    math_str: str, math_tag: str = "", original: Optional[etree._Element] = None,
+    own_functions: Optional[set] = None,
 ) -> etree._Element:
     """Build a region's math element from its text notation.
 
     ``original`` is the region's previous math element; identifier labels are
-    carried over from it. Raises on parse errors.
+    carried over from it. ``own_functions`` are names the worksheet defines as
+    functions: calls to them don't get the keyword label even where the name is
+    a Prime keyword (root, find, ...). Raises on parse errors.
     """
     math_inner = string_to_mathml(math_str)
+    for ident in math_inner.iter(f"{{{MATH_NS}}}id"):
+        if ident.get("labels") == "KEYWORD" and id_name(ident) in (own_functions or ()):
+            del ident.attrib["labels"]
     if original is not None:
         transfer_id_attributes(math_inner, original)
         transfer_integral_algorithms(math_inner, original)
@@ -240,6 +284,8 @@ def dict_to_region(
     orig: Optional[etree._Element] = None,
     allow_fallback: bool = False,
     text_lookup: Optional[Callable[[str], Optional[str]]] = None,
+    document_lookup: Optional[Callable[[str], Optional[etree._Element]]] = None,
+    own_functions: Optional[set] = None,
 ) -> Tuple[etree._Element, bool]:
     """Convert a region dictionary back to an XML element.
 
@@ -296,7 +342,7 @@ def dict_to_region(
             math_inner = original
         elif math_str and not math_str.startswith("# ERROR"):
             try:
-                math_inner = math_from_string(math_str, math_tag, original)
+                math_inner = math_from_string(math_str, math_tag, original, own_functions)
             except Exception as e:
                 if original is None or not allow_fallback:
                     raise RepackError(f"cannot parse math string {math_str!r}: {e}") from e
@@ -323,7 +369,9 @@ def dict_to_region(
         if original is not None and text_content == _flowdoc_text(original, data.get("item_idref"), text_lookup):
             fd = original
         elif text_content:
-            fd = _make_xaml_flowdoc(text_content)
+            idref = data.get("item_idref")
+            package_doc = document_lookup(idref) if document_lookup is not None and idref else None
+            fd = edited_flowdoc(text_content, original, package_doc)
         else:
             fd = original
         orig_text = orig.find(f"{{{WS_NS}}}text") if orig is not None else None

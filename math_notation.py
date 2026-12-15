@@ -16,6 +16,7 @@ from mcdx_utils import MATH_NS
 class Define:
     lhs: "ASTNode"
     rhs: "ASTNode"
+    is_global: bool = False  # "x ≡ expr": Prime's global definition
 
 @dataclass
 class SymEval:
@@ -81,18 +82,77 @@ class Command:
 @dataclass
 class Eval:
     expr: "ASTNode"
+    unit: Optional["ASTNode"] = None  # "x = _ km/hr": show the value in these units
+
+@dataclass
+class Str:
+    value: str
+
+@dataclass
+class Range:
+    start: "ASTNode"
+    end: "ASTNode"
+    step: Optional["ASTNode"] = None  # second value: "0, 0.5..2"
+
+@dataclass
+class Program:
+    statements: List["ASTNode"] = field(default_factory=list)
+
+@dataclass
+class LocalDefine:
+    lhs: "ASTNode"
+    rhs: "ASTNode"
+
+@dataclass
+class If:
+    branches: List[tuple] = field(default_factory=list)  # (test, Program): if, then each elseif
+    otherwise: Optional[Program] = None
+
+@dataclass
+class For:
+    var: "ASTNode"
+    range: "ASTNode"
+    body: Program
+
+@dataclass
+class While:
+    cond: "ASTNode"
+    body: Program
+
+@dataclass
+class Return:
+    expr: "ASTNode"
+
+@dataclass
+class Break:
+    pass
+
+@dataclass
+class Continue:
+    pass
+
+@dataclass
+class TryCatch:
+    body: Program
+    handler: Program
 
 ASTNode = Union[
     Define, SymEval, Equal, Apply, Id, Real, Integer, Matrix, Lambda,
-    Function, Indexer, Placeholder, Parens, Command, Eval,
+    Function, Indexer, Placeholder, Parens, Command, Eval, Str, Range,
+    Program, LocalDefine, If, For, While, Return, Break, Continue, TryCatch,
 ]
+
+STATEMENTS = (LocalDefine, If, For, While, Return, Break, Continue, TryCatch)
 
 # ---------------------------------------------------------------------------
 # Precedence (higher = tighter binding)
 # ---------------------------------------------------------------------------
 PREC_ASSIGN = 1
 PREC_ARROW = 2
+PREC_RANGE = 2
 PREC_PIPE = 3
+PREC_OR = 3.3
+PREC_AND = 3.6
 PREC_EQUAL = 4
 PREC_ADD = 5
 PREC_MUL = 6
@@ -112,6 +172,13 @@ PRECEDENCE = {
     "scale": PREC_MUL,
     "equal": PREC_EQUAL,
     "greaterThan": PREC_EQUAL,
+    "lessThan": PREC_EQUAL,
+    "greaterOrEqual": PREC_EQUAL,
+    "lessOrEqual": PREC_EQUAL,
+    "notEqual": PREC_EQUAL,
+    "and": PREC_AND,
+    "or": PREC_OR,
+    "not": PREC_UNARY,
     "indexer": PREC_POSTFIX,
 }
 
@@ -123,7 +190,17 @@ INFIX_OPS = {
     "pow": "^",
     "equal": " = ",
     "greaterThan": " > ",
+    "lessThan": " < ",
+    "greaterOrEqual": " ≥ ",
+    "lessOrEqual": " ≤ ",
+    "notEqual": " ≠ ",
+    "and": " ∧ ",
+    "or": " ∨ ",
 }
+
+# Comparison and logic operators: text -> ml: element
+COMPARISONS = {"=": "equal", ">": "greaterThan", "<": "lessThan", "≥": "greaterOrEqual", ">=": "greaterOrEqual",
+               "≤": "lessOrEqual", "<=": "lessOrEqual", "≠": "notEqual", "!=": "notEqual"}
 
 # ---------------------------------------------------------------------------
 # MathML -> AST
@@ -193,9 +270,55 @@ def mathml_to_ast(elem: etree._Element) -> ASTNode:
     if tag == "eval":
         # eval contains the expression and optional unitOverride
         exprs = [mathml_to_ast(c) for c in elem if _local_name(c) != "unitOverride"]
+        override = elem.find(f"{{{MATH_NS}}}unitOverride")
+        unit = None
+        if override is not None and len(override) and _local_name(override[0]) != "placeholder":
+            unit = mathml_to_ast(override[0])
         if len(exprs) == 1:
-            return Eval(exprs[0])
-        return Eval(Apply("eval", exprs))
+            return Eval(exprs[0], unit)
+        return Eval(Apply("eval", exprs), unit)
+    if tag == "str":
+        return Str(elem.text or "")
+    if tag == "range":
+        first, end = (mathml_to_ast(c) for c in elem[:2])
+        if _local_name(elem[0]) == "sequence" and len(elem[0]) == 2:
+            return Range(mathml_to_ast(elem[0][0]), end, mathml_to_ast(elem[0][1]))
+        return Range(first, end)
+    if tag == "program":
+        return Program([mathml_to_ast(c) for c in elem])
+    if tag == "localDefine":
+        return LocalDefine(mathml_to_ast(elem[0]), mathml_to_ast(elem[1]))
+    if tag == "if":
+        node = If()
+        for part in elem:
+            part_tag = _local_name(part)
+            if part_tag == "test":
+                node.branches.append([mathml_to_ast(part[0]), None])
+            elif part_tag == "then":
+                node.branches[-1][1] = _program(part[0])
+            elif part_tag in ("elseif", "alsoif"):
+                if part_tag == "alsoif":
+                    raise ValueError("'also if' is not supported by the notation")
+                node.branches.append((mathml_to_ast(part[0][0]), _program(part[1][0])))
+            elif part_tag == "else":
+                node.otherwise = _program(part[0])
+        node.branches = [tuple(b) for b in node.branches]
+        return node
+    if tag == "for":
+        return For(mathml_to_ast(elem[0]), mathml_to_ast(elem[1]), _program(elem[2]))
+    if tag == "while":
+        return While(mathml_to_ast(elem[0]), _program(elem[1]))
+    if tag == "return":
+        return Return(mathml_to_ast(elem[0]))
+    if tag == "break":
+        return Break()
+    if tag == "continue":
+        return Continue()
+    if tag == "tryCatch":
+        return TryCatch(_program(elem[0]), _program(elem[1]))
+    if tag == "unitedValue":
+        # A calculated value with units (result.xml only): value, then unit monomial
+        return Apply("unitedValue", [mathml_to_ast(elem[0]), Id(_unit_monomial(elem[1]))])
     if tag == "function":
         name_el = elem.find(f"{{{MATH_NS}}}id")
         name = name_el.text if name_el is not None else ""
@@ -219,6 +342,12 @@ def mathml_to_ast(elem: etree._Element) -> ASTNode:
                 body = mathml_to_ast(c)
                 break
         return Lambda(vars, body or Placeholder())
+    if tag == "globalDefine" and len(elem) == 2:
+        children = [mathml_to_ast(c) for c in elem]
+        rhs = children[1]
+        if isinstance(rhs, Apply) and rhs.op == "eval":
+            rhs = Eval(rhs.args[0]) if rhs.args else Eval(Placeholder())
+        return Define(children[0], rhs, True)
     if tag == "define":
         children = [mathml_to_ast(c) for c in elem]
         if len(children) >= 2:
@@ -344,6 +473,39 @@ def _local_name(elem: etree._Element) -> str:
     return elem.tag.split("}")[1] if "}" in elem.tag else elem.tag
 
 
+def _program(elem: etree._Element) -> "Program":
+    node = mathml_to_ast(elem)
+    if not isinstance(node, Program):
+        raise ValueError(f"expected a program block, got {_local_name(elem)}")
+    return node
+
+
+# Unit names in calculated results (result.xml) -> the symbols Prime shows.
+UNIT_SYMBOLS = {
+    "meter": "m", "second": "s", "kilogram": "kg", "gram": "gm", "ampere": "A", "kelvin": "K",
+    "mole": "mol", "candela": "cd", "newton": "N", "joule": "J", "watt": "W", "pascal": "Pa",
+    "hertz": "Hz", "coulomb": "C", "volt": "V", "ohm": "Ω", "farad": "F", "henry": "H",
+    "siemens": "S", "weber": "Wb", "tesla": "T", "radian": "rad", "steradian": "sr",
+    "lumen": "lm", "lux": "lx", "becquerel": "Bq", "gray": "Gy", "sievert": "Sv", "liter": "L",
+    "minute": "min", "hour": "hr", "day": "day", "degree": "deg", "degreeCelsius": "°C",
+}
+
+
+def _unit_monomial(elem: etree._Element) -> str:
+    """``m/s^2`` for a ``u:unitMonomial`` (meter^1 second^-2)."""
+    num, den = [], []
+    for ref in elem:
+        name = UNIT_SYMBOLS.get(ref.get("unit", ""), ref.get("unit", ""))
+        n, d = int(ref.get("power-numerator", "1")), int(ref.get("power-denominator", "1"))
+        power = abs(n) if d == 1 else f"{{{abs(n)}/{d}}}"
+        part = name if power == 1 else f"{name}^{power}"
+        (num if n > 0 else den).append(part)
+    text = "*".join(num) or "1"
+    if den:
+        text += "/" + ("*".join(den) if len(den) == 1 else "{" + "*".join(den) + "}")
+    return text
+
+
 # ---------------------------------------------------------------------------
 # AST -> String
 # ---------------------------------------------------------------------------
@@ -352,11 +514,60 @@ def ast_to_string(node: ASTNode) -> str:
     return _ast_to_string(node)
 
 
+def _block(node: "Program", required: bool) -> str:
+    """``{a; b}``. Where braces could also be grouping (not after if/for/...),
+    a block of one plain expression is written ``{x;}``."""
+    parts = [_statement_to_string(s) for s in node.statements]
+    plain_single = len(node.statements) == 1 and not isinstance(node.statements[0], STATEMENTS)
+    return "{" + "; ".join(parts) + (";" if plain_single and not required else "") + "}"
+
+
+def _statement_to_string(node: ASTNode) -> str:
+    if isinstance(node, LocalDefine):
+        return f"{_ast_to_string(node.lhs, PREC_ARROW)} ← {_ast_to_string(node.rhs, PREC_ARROW)}"
+    if isinstance(node, If):
+        parts = []
+        for i, (test, body) in enumerate(node.branches):
+            parts.append(f"{'if' if i == 0 else 'elseif'} {_ast_to_string(test, PREC_OR)} {_block(body, True)}")
+        if node.otherwise is not None:
+            parts.append(f"else {_block(node.otherwise, True)}")
+        return " ".join(parts)
+    if isinstance(node, For):
+        return f"for {_ast_to_string(node.var)} ∈ {_ast_to_string(node.range)} {_block(node.body, True)}"
+    if isinstance(node, While):
+        return f"while {_ast_to_string(node.cond, PREC_OR)} {_block(node.body, True)}"
+    if isinstance(node, Return):
+        return f"return {_ast_to_string(node.expr, PREC_ARROW)}"
+    if isinstance(node, Break):
+        return "break"
+    if isinstance(node, Continue):
+        return "continue"
+    if isinstance(node, TryCatch):
+        return f"try {_block(node.body, True)} catch {_block(node.handler, True)}"
+    return _ast_to_string(node)
+
+
 def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
+    if isinstance(node, Program):
+        return _block(node, False)
+
+    if isinstance(node, STATEMENTS):
+        return _statement_to_string(node)
+
+    if isinstance(node, Str):
+        return '"' + node.value + '"'
+
+    if isinstance(node, Range):
+        start = _ast_to_string(node.start, PREC_RANGE + 1)
+        if node.step is not None:
+            start += ", " + _ast_to_string(node.step, PREC_RANGE + 1)
+        s = f"{start}..{_ast_to_string(node.end, PREC_RANGE + 1)}"
+        return _paren_if_needed(s, PREC_RANGE, parent_prec)
+
     if isinstance(node, Define):
         lhs = _ast_to_string(node.lhs, PREC_ASSIGN)
         rhs = _ast_to_string(node.rhs, PREC_ASSIGN)
-        return f"{lhs} := {rhs}"
+        return f"{lhs} {'≡' if node.is_global else ':='} {rhs}"
 
     if isinstance(node, SymEval):
         expr = _ast_to_string(node.expr, PREC_ARROW)
@@ -383,6 +594,9 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
         op = node.op
         args = node.args
 
+        if op == "not" and len(args) == 1:
+            return _paren_if_needed("¬" + _ast_to_string(args[0], PREC_UNARY), PREC_UNARY, parent_prec)
+
         if op == "neg" and len(args) == 1:
             if _is_number(args[0]):
                 # "-1" is the literal ml:real -1 (what Prime stores for typed
@@ -401,6 +615,9 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
 
         if op == "sqrt" and len(args) == 1:
             return f"sqrt({_ast_to_string(args[0])})"
+
+        if op == "unitedValue" and len(args) == 2:
+            return f"{_ast_to_string(args[0])} {_ast_to_string(args[1])}"
 
         if op == "nthroot" and len(args) == 2:
             return f"nthroot({_ast_to_string(args[0])}, {_ast_to_string(args[1])})"
@@ -433,7 +650,7 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
             else:
                 # Everything else is read left to right, so a right operand of
                 # the same precedence (a + {b + c}, m * {dv / dt}) needs grouping.
-                rhs_prec = prec + 1
+                rhs_prec = prec + 0.01
             lhs = _ast_to_string(args[0], lhs_prec)
             rhs = _ast_to_string(args[1], rhs_prec)
             s = lhs + INFIX_OPS[op] + rhs
@@ -500,8 +717,11 @@ def _ast_to_string(node: ASTNode, parent_prec: int = 0) -> str:
 
     if isinstance(node, Eval):
         # Numeric evaluation ("x + 1 =", or "H := expr =" for a definition
-        # that also shows its value).
-        return _ast_to_string(node.expr, PREC_EQUAL) + " ="
+        # that also shows its value); "= _ km/hr" shows it in those units.
+        s = _ast_to_string(node.expr, PREC_EQUAL) + " ="
+        if node.unit is not None:
+            s += " _ " + _ast_to_string(node.unit, PREC_ADD)
+        return s
 
     return str(node)
 
@@ -527,16 +747,22 @@ def _starts_with_ident(s: str) -> bool:
 # ---------------------------------------------------------------------------
 
 # "t.max": a name with a literal subscript (Prime's own input for it)
-TOKEN_SPEC_IDENT = r"[A-Za-z_α-ωΑ-Ωπ∞][A-Za-z0-9_'α-ωΑ-Ωπ∞]*(?:\.[A-Za-z0-9_'α-ωΑ-Ωπ∞]+)?"
+# Unit names add °, µ and · (°C, µm, ft·lbf).
+TOKEN_SPEC_IDENT = r"[A-Za-z_α-ωΑ-Ωπ∞°µ][A-Za-z0-9_'α-ωΑ-Ωπ∞°µ·]*(?:\.[A-Za-z0-9_'α-ωΑ-Ωπ∞°µ]+)?"
 
 TOKEN_SPEC = [
-    ("ASSIGN", r":="),
+    ("ASSIGN", r":=|≡"),
     ("ARROW", r"->"),
+    ("RANGE", r"\.\."),
+    ("LARROW", r"←"),
+    ("IN", r"∈"),
+    ("SEMI", r";"),
+    ("STRING", r'"[^"]*"'),
     ("PIPE", r"\|"),
     ("NUMBER", r"\d+(?:\.\d+)?"),
+    ("PLACEHOLDER", r"_(?![A-Za-z0-9_'α-ωΑ-Ωπ∞°µ·])"),  # a lone "_"; in_Hg is a name
     ("IDENT", TOKEN_SPEC_IDENT),
-    ("OP", r"[+\-*/^=,<>()\[\]{}]"),
-    ("PLACEHOLDER", r"_"),
+    ("OP", r"<=|>=|!=|[+\-*/^=,<>()\[\]{}≤≥≠∧∨¬]"),
     ("SKIP", r"[ \t]+"),
     ("MISMATCH", r"."),
 ]
@@ -619,9 +845,9 @@ class Parser:
     def parse_assign(self) -> ASTNode:
         node = self.parse_arrow()
         if self.current().type == "ASSIGN":
-            self.advance()
+            is_global = self.advance().value == "≡"
             rhs = self.parse_assign()
-            return Define(_definition_lhs(node), rhs)
+            return Define(_definition_lhs(node), rhs, is_global)
         return node
 
     def _arrow_result(self) -> ASTNode:
@@ -631,15 +857,50 @@ class Parser:
         return self.parse_arrow()
 
     def parse_arrow(self) -> ASTNode:
-        node = self.parse_pipe()
+        node = self.parse_range()
         if self.current().type == "ARROW":
             self.advance()
             result = self._arrow_result()
             return _sym_eval(node, None, result)
         return node
 
-    def parse_pipe(self) -> ASTNode:
+    def parse_range(self) -> ASTNode:
+        """``a..b``, or ``a, s..b`` with a second value that sets the step."""
+        start = self.parse_pipe()
+        step = None
+        if self.current().type == "OP" and self.current().value == ",":
+            saved = self.pos
+            self.advance()
+            try:
+                step = self.parse_pipe()
+            except SyntaxError:
+                step = None
+            if step is None or self.current().type != "RANGE":
+                self.pos, step = saved, None  # a list separator, not a stepped range
+                return start
+        if self.current().type == "RANGE":
+            self.advance()
+            return Range(start, self.parse_pipe(), step)
+        return start
+
+    def parse_logic(self) -> ASTNode:
+        """``a ∨ b``, below ``a ∧ b``, below comparisons. ``¬`` binds like unary
+        minus, as in Prime: ``¬(x ≠ 5)`` needs its parentheses."""
+        node = self.parse_and()
+        while self._is_op("∨"):
+            self.advance()
+            node = Apply("or", [node, self.parse_and()])
+        return node
+
+    def parse_and(self) -> ASTNode:
         node = self.parse_equal()
+        while self._is_op("∧"):
+            self.advance()
+            node = Apply("and", [node, self.parse_equal()])
+        return node
+
+    def parse_pipe(self) -> ASTNode:
+        node = self.parse_logic()
         if self.current().type == "PIPE":
             self.advance()
             commands = []
@@ -674,19 +935,27 @@ class Parser:
                     items.append(Id(self.advance().value))
         return items
 
+    def _at_end_after_placeholder(self) -> bool:
+        tok = self.tokens[self.pos + 1]
+        return tok.type in ("EOF", "ARROW", "PIPE", "SEMI") or (tok.type == "OP" and tok.value in (")", "]", "}", ","))
+
     def _at_expression_end(self) -> bool:
         tok = self.current()
-        return tok.type in ("EOF", "ARROW", "PIPE") or (tok.type == "OP" and tok.value in (")", "]", "}", ","))
+        return tok.type in ("EOF", "ARROW", "PIPE", "SEMI", "RANGE") or (
+            tok.type == "OP" and tok.value in (")", "]", "}", ","))
 
     def parse_equal(self) -> ASTNode:
         node = self.parse_add_sub()
-        while self.current().type == "OP" and self.current().value in ("=", ">", "<"):
+        while self.current().type == "OP" and self.current().value in COMPARISONS:
             op = self.advance().value
             if op == "=" and self._at_expression_end():
                 return Eval(node)
+            if op == "=" and self.current().type == "PLACEHOLDER" and self.tokens[self.pos + 1].type != "EOF" \
+                    and not self._at_end_after_placeholder():
+                self.advance()  # "x = _ km/hr": evaluate, shown in these units
+                return Eval(node, self.parse_add_sub())
             rhs = self.parse_add_sub()  # left to right: F = m * a = m nests like Prime
-            op_name = "equal" if op == "=" else "greaterThan" if op == ">" else "lessThan"
-            node = Apply(op_name, [node, rhs])
+            node = Apply(COMPARISONS[op], [node, rhs])
         return node
 
     def parse_add_sub(self) -> ASTNode:
@@ -712,6 +981,9 @@ class Parser:
                 return node
 
     def parse_unary(self) -> ASTNode:
+        if self._is_op("¬"):
+            self.advance()
+            return Apply("not", [self.parse_unary()])
         if self.current().type == "OP" and self.current().value == "-":
             nxt = self.tokens[self.pos + 1]
             after = self.tokens[self.pos + 2] if nxt.type == "NUMBER" else None
@@ -781,6 +1053,10 @@ class Parser:
             self.advance()
             return Placeholder()
 
+        if tok.type == "STRING":
+            self.advance()
+            return Str(tok.value[1:-1])
+
         if tok.type == "OP" and tok.value == "(":
             self.advance()
             node = self.parse_assign()
@@ -790,17 +1066,95 @@ class Parser:
             raise SyntaxError(f"Expected ), got {self.current().value!r} at position {self.current().pos}")
 
         if tok.type == "OP" and tok.value == "{":
-            self.advance()
-            node = self.parse_assign()
-            if self.current().type == "OP" and self.current().value == "}":
-                self.advance()
-                return node
-            raise SyntaxError(f"Expected }}, got {self.current().value!r} at position {self.current().pos}")
+            return self.parse_block(required=False)
 
         if tok.type == "OP" and tok.value == "[":
             return self.parse_matrix()
 
         raise SyntaxError(f"Unexpected token {tok.value!r} at position {tok.pos}")
+
+    # -- programs ---------------------------------------------------------
+
+    def _is_op(self, value: str) -> bool:
+        return self.current().type == "OP" and self.current().value == value
+
+    def _is_word(self, word: str) -> bool:
+        return self.current().type == "IDENT" and self.current().value == word
+
+    def parse_block(self, required: bool) -> ASTNode:
+        """``{s1; s2}`` is a program block. Where a block isn't required,
+        ``{x}`` is grouping and ``{x;}`` a block of one expression."""
+        if not self._is_op("{"):
+            raise SyntaxError(f"Expected {{, got {self.current().value!r} at position {self.current().pos}")
+        self.advance()
+        statements = []
+        semicolon = False
+        while True:
+            statements.append(self.parse_statement())
+            if self.current().type == "SEMI":
+                semicolon = True
+                self.advance()
+                if self._is_op("}"):
+                    break
+                continue
+            break
+        if not self._is_op("}"):
+            raise SyntaxError(f"Expected ; or }}, got {self.current().value!r} at position {self.current().pos}")
+        self.advance()
+        if not required and not semicolon and len(statements) == 1 and not isinstance(statements[0], STATEMENTS):
+            return statements[0]
+        return Program([LocalDefine(s.lhs, s.rhs) if isinstance(s, Define) else s for s in statements])
+
+    def parse_statement(self) -> ASTNode:
+        tok = self.current()
+        if tok.type == "IDENT" and tok.value in ("if", "for", "while", "return", "break", "continue", "try"):
+            saved = self.pos
+            try:
+                return self._keyword_statement(tok.value)
+            except SyntaxError:
+                self.pos = saved  # e.g. the if(c, a, b) function: an ordinary expression
+        node = self.parse_arrow()
+        if self.current().type == "LARROW":
+            self.advance()
+            return LocalDefine(_definition_lhs(node), self.parse_arrow())
+        if self.current().type == "ASSIGN":
+            self.advance()
+            return Define(_definition_lhs(node), self.parse_assign())
+        return node
+
+    def _keyword_statement(self, word: str) -> ASTNode:
+        self.advance()
+        if word == "if":
+            branches = [(self.parse_logic(), self.parse_block(required=True))]
+            while self._is_word("elseif"):
+                self.advance()
+                branches.append((self.parse_logic(), self.parse_block(required=True)))
+            otherwise = None
+            if self._is_word("else"):
+                self.advance()
+                otherwise = self.parse_block(required=True)
+            return If(branches, otherwise)
+        if word == "for":
+            var = self.parse_primary()
+            if self.current().type == "IN" or self._is_word("in"):
+                self.advance()
+            else:
+                raise SyntaxError(f"Expected ∈ in for, got {self.current().value!r}")
+            rng = self.parse_range()
+            return For(var, rng, self.parse_block(required=True))
+        if word == "while":
+            return While(self.parse_logic(), self.parse_block(required=True))
+        if word == "return":
+            return Return(self.parse_arrow())
+        if word == "try":
+            body = self.parse_block(required=True)
+            if not self._is_word("catch"):
+                raise SyntaxError(f"Expected catch, got {self.current().value!r}")
+            self.advance()
+            return TryCatch(body, self.parse_block(required=True))
+        if self.current().type != "SEMI" and not self._is_op("}"):
+            raise SyntaxError(f"{word} must end a statement")
+        return Break() if word == "break" else Continue()
 
     def parse_matrix(self) -> ASTNode:
         self.expect("OP")  # [
@@ -889,9 +1243,55 @@ def _symbolic_expression(el: etree._Element) -> etree._Element:
     return el
 
 
+def _wrap(tag: str, *children: etree._Element) -> etree._Element:
+    el = _make_math(tag)
+    for c in children:
+        el.append(c)
+    return el
+
+
 def _ast_to_mathml(node: ASTNode) -> etree._Element:
+    if isinstance(node, Str):
+        el = _make_math("str")
+        el.text = node.value
+        el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        return el
+    if isinstance(node, Range):
+        first = _ast_to_mathml(node.start)
+        if node.step is not None:
+            first = _wrap("sequence", first, _ast_to_mathml(node.step))
+        return _wrap("range", first, _ast_to_mathml(node.end))
+    if isinstance(node, Program):
+        return _wrap("program", *(_ast_to_mathml(s) for s in node.statements))
+    if isinstance(node, LocalDefine):
+        return _wrap("localDefine", _ast_to_mathml(node.lhs), _ast_to_mathml(node.rhs))
+    if isinstance(node, If):
+        el = _make_math("if")
+        for i, (test, body) in enumerate(node.branches):
+            parts = [_wrap("test", _ast_to_mathml(test)), _wrap("then", _ast_to_mathml(body))]
+            if i == 0:
+                for part in parts:
+                    el.append(part)
+            else:
+                el.append(_wrap("elseif", *parts))
+        if node.otherwise is not None:
+            el.append(_wrap("else", _ast_to_mathml(node.otherwise)))
+        return el
+    if isinstance(node, For):
+        return _wrap("for", _ast_to_mathml(node.var), _ast_to_mathml(node.range), _ast_to_mathml(node.body))
+    if isinstance(node, While):
+        return _wrap("while", _ast_to_mathml(node.cond), _ast_to_mathml(node.body))
+    if isinstance(node, Return):
+        return _wrap("return", _ast_to_mathml(node.expr))
+    if isinstance(node, Break):
+        return _make_math("break")
+    if isinstance(node, Continue):
+        return _make_math("continue")
+    if isinstance(node, TryCatch):
+        return _wrap("tryCatch", _ast_to_mathml(node.body), _ast_to_mathml(node.handler))
+
     if isinstance(node, Define):
-        el = _make_math("define")
+        el = _make_math("globalDefine" if node.is_global else "define")
         el.append(_ast_to_mathml(node.lhs))
         rhs = node.rhs
         if isinstance(rhs, SymEval):
@@ -909,12 +1309,7 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
                 sel.append(sr_el)
             el.append(sel)
         elif isinstance(rhs, Eval):
-            eval_el = _make_math("eval")
-            eval_el.append(_ast_to_mathml(rhs.expr))
-            uo = _make_math("unitOverride")
-            uo.append(_make_math("placeholder"))
-            eval_el.append(uo)
-            el.append(eval_el)
+            el.append(_ast_to_mathml(rhs))
         else:
             el.append(_ast_to_mathml(rhs))
         return el
@@ -1035,7 +1430,8 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
             el.append(_ast_to_mathml(args[1]))
             return el
 
-        if op in ("plus", "minus", "mult", "scale", "div", "pow", "equal", "greaterThan"):
+        if op in ("plus", "minus", "mult", "scale", "div", "pow", "not") or op in COMPARISONS.values() \
+                or op in ("and", "or"):
             el = _make_math("apply")
             el.append(_make_math(op))
             for a in args:
@@ -1123,7 +1519,7 @@ def _ast_to_mathml(node: ASTNode) -> etree._Element:
         el = _make_math("eval")
         el.append(_ast_to_mathml(node.expr))
         uo = _make_math("unitOverride")
-        uo.append(_make_math("placeholder"))
+        uo.append(_ast_to_mathml(node.unit) if node.unit is not None else _make_math("placeholder"))
         el.append(uo)
         return el
 

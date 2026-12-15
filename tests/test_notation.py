@@ -203,3 +203,100 @@ def test_integral_algorithm_follows_the_original():
     plain = math_from_string("v(t) := integral(a(t), t, 0, t) -> 2", "define",
                              string_to_mathml("v(t) := integral(a(t), t, 0, t) -> _"))
     assert plain.find(f".//{{{MATH_NS}}}algorithm") is None
+
+
+# --- units, ranges, programs -------------------------------------------------
+
+# As Prime 12 saved them after calculating (from Prime's own re-saves and its
+# templates). Each must survive MathML -> text -> MathML, labels included.
+_ML = 'xmlns:ml="http://schemas.mathsoft.com/math50"'
+_SPAN = ('xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" '
+         'xmlns:pw="clr-namespace:Ptc.Wpf;assembly=Ptc.Core"')
+PRIME_FORMS = {
+    "s := 5km": '<ml:define><ml:id labels="*" xml:space="preserve">s</ml:id><ml:apply><ml:scale/><ml:real>5</ml:real>'
+                '<ml:id labels="UNIT" label-is-contextual="true" xml:space="preserve">km</ml:id></ml:apply></ml:define>',
+    "s / t = _ km / hr": '<ml:eval><ml:apply><ml:div/><ml:id labels="VARIABLE" label-is-contextual="true" xml:space="preserve">s</ml:id>'
+                         '<ml:id labels="VARIABLE" label-is-contextual="true" xml:space="preserve">t</ml:id></ml:apply>'
+                         '<ml:unitOverride><ml:apply><ml:div/><ml:id labels="*" xml:space="preserve">km</ml:id>'
+                         '<ml:id labels="*" xml:space="preserve">hr</ml:id></ml:apply></ml:unitOverride></ml:eval>',
+    "p.std = _ mm.Hg": '<ml:eval><ml:id labels="CONSTANT" label-is-contextual="true" xml:space="preserve">'
+                       f'<Span {_SPAN}>p<pw:Subscript>std</pw:Subscript></Span></ml:id><ml:unitOverride>'
+                       f'<ml:id labels="UNIT" xml:space="preserve"><Span {_SPAN}>mm<pw:Subscript>Hg</pw:Subscript></Span>'
+                       '</ml:id></ml:unitOverride></ml:eval>',
+    "T := 20°C": '<ml:define><ml:id labels="*" xml:space="preserve">T</ml:id><ml:apply><ml:scale/><ml:real>20</ml:real>'
+                 '<ml:id labels="UNIT" label-is-contextual="true" xml:space="preserve">°C</ml:id></ml:apply></ml:define>',
+    "j := 0, 0.5..2": '<ml:define><ml:id labels="*" xml:space="preserve">j</ml:id><ml:range><ml:sequence><ml:real>0</ml:real>'
+                      '<ml:real>0.5</ml:real></ml:sequence><ml:real>2</ml:real></ml:range></ml:define>',
+    "s(n) := {t ← 0; for i ∈ 1..n {t ← t + i}; t}":
+        '<ml:define><ml:function><ml:id labels="*" xml:space="preserve">s</ml:id><ml:boundVars><ml:id labels="*" xml:space="preserve">n</ml:id>'
+        '</ml:boundVars></ml:function><ml:program><ml:localDefine><ml:id labels="*" xml:space="preserve">t</ml:id><ml:real>0</ml:real>'
+        '</ml:localDefine><ml:for><ml:id labels="*" xml:space="preserve">i</ml:id><ml:range><ml:real>1</ml:real>'
+        '<ml:id labels="VARIABLE" label-is-contextual="true" xml:space="preserve">n</ml:id></ml:range><ml:program><ml:localDefine>'
+        '<ml:id labels="*" xml:space="preserve">t</ml:id><ml:apply><ml:plus/><ml:id labels="VARIABLE" label-is-contextual="true" '
+        'xml:space="preserve">t</ml:id><ml:id labels="VARIABLE" label-is-contextual="true" xml:space="preserve">i</ml:id></ml:apply>'
+        '</ml:localDefine></ml:program></ml:for><ml:id labels="VARIABLE" label-is-contextual="true" xml:space="preserve">t</ml:id>'
+        '</ml:program></ml:define>',
+    "g(x) := {if x < 0 {-1} elseif x = 0 {0} else {1}}":
+        '<ml:define><ml:function><ml:id labels="*" xml:space="preserve">g</ml:id><ml:boundVars><ml:id labels="*" xml:space="preserve">x</ml:id>'
+        '</ml:boundVars></ml:function><ml:program><ml:if><ml:test><ml:apply><ml:lessThan/><ml:id xml:space="preserve">x</ml:id>'
+        '<ml:real>0</ml:real></ml:apply></ml:test><ml:then><ml:program><ml:real>-1</ml:real></ml:program></ml:then><ml:elseif>'
+        '<ml:test><ml:apply><ml:equal/><ml:id xml:space="preserve">x</ml:id><ml:real>0</ml:real></ml:apply></ml:test><ml:then>'
+        '<ml:program><ml:real>0</ml:real></ml:program></ml:then></ml:elseif><ml:else><ml:program><ml:real>1</ml:real></ml:program>'
+        '</ml:else></ml:if></ml:program></ml:define>',
+    'h(x) := {if x < 0 {error("negative")}; sqrt(x)}':
+        '<ml:define><ml:function><ml:id labels="*" xml:space="preserve">h</ml:id><ml:boundVars><ml:id labels="*" xml:space="preserve">x</ml:id>'
+        '</ml:boundVars></ml:function><ml:program><ml:if><ml:test><ml:apply><ml:lessThan/><ml:id xml:space="preserve">x</ml:id>'
+        '<ml:real>0</ml:real></ml:apply></ml:test><ml:then><ml:program><ml:apply><ml:id labels="FUNCTION" label-is-contextual="true" '
+        'xml:space="preserve">error</ml:id><ml:str xml:space="preserve">negative</ml:str></ml:apply></ml:program></ml:then></ml:if>'
+        '<ml:apply><ml:nthRoot/><ml:placeholder/><ml:id xml:space="preserve">x</ml:id></ml:apply></ml:program></ml:define>',
+    "e(x) := {try {1 / x} catch {5}}":
+        '<ml:define><ml:function><ml:id labels="*" xml:space="preserve">e</ml:id><ml:boundVars><ml:id labels="*" xml:space="preserve">x</ml:id>'
+        '</ml:boundVars></ml:function><ml:program><ml:tryCatch><ml:program><ml:apply><ml:div/><ml:real>1</ml:real>'
+        '<ml:id xml:space="preserve">x</ml:id></ml:apply></ml:program><ml:program><ml:real>5</ml:real></ml:program></ml:tryCatch>'
+        '</ml:program></ml:define>',
+}
+
+
+@pytest.mark.parametrize("text", list(PRIME_FORMS))
+def test_prime_forms_roundtrip(text):
+    original = etree.fromstring(f"<root {_ML}>{PRIME_FORMS[text]}</root>")[0]
+    assert mathml_to_string(original) == text
+    rebuilt = math_from_string(text, etree.QName(original).localname, original)
+    assert canonical(rebuilt) == canonical(original)
+
+
+@pytest.mark.parametrize("text", [
+    "w(n) := {k ← 0; while k * k < n {k ← k + 1}; k}",
+    "r(x) := {if x < 0 {return 0}; x}",
+    "b(n) := {t ← 0; for i ∈ 1..10 {if i > n {break}; t ← t + i}; t}",
+    "c(n) := {t ← 0; for i ∈ 1..n {if i = 2 {continue}; t ← t + i}; t}",
+    "inside(x) := {if x ≥ 0 ∧ x ≤ 1 ∨ ¬(x ≠ 5) {1} else {0}}",
+    "one := {5;}",
+    "i := 0..n + 1",
+    "y := 3m / s^2 = _ km / hr^2",
+])
+def test_programs_and_ranges_read_back(text):
+    assert _back(text) == text
+
+
+def test_program_spellings():
+    assert _back("f(x) := {a := x; for i in 1..3 {a := a + i}; a}") == "f(x) := {a ← x; for i ∈ 1..3 {a ← a + i}; a}"
+    assert _back("t := x >= 0 ∧ x != 1 ∧ x <= 2") == "t := x ≥ 0 ∧ x ≠ 1 ∧ x ≤ 2"
+
+
+def test_braces_group_unless_a_block():
+    assert _tags("z := {a + b} / 2")[:4] == ["define", "id=z", "apply", "div"]
+    assert _tags("one := {5;}") == ["define", "id=one", "program", "real=5"]
+    assert _tags("p := if(x > 0, 1, 2)")[3] == "id=if"  # the if function, not a statement
+
+
+def test_placeholder_is_not_a_name():
+    assert _tags("f(x) -> _")[-2:] == ["symResult", "placeholder"]
+    assert _tags("p := in_Hg") == ["define", "id=p", "id=in_Hg"]
+
+
+def test_local_definitions_get_default_labels():
+    from mcdx_regions import math_from_string as build
+    math = build("f(x) := {t ← x; for i ∈ 1..3 {t ← t + i}; t}")
+    defined = [e for e in math.iter(f"{{{MATH_NS}}}id") if e.get("labels") == "*"]
+    assert [e.text for e in defined] == ["f", "x", "t", "i", "t"]

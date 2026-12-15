@@ -145,6 +145,20 @@ You can modify `math_string` directly. Math written inline in a text block appea
 | `{a + b} / 2`, `e^{-x / 2}`, `a + {b + c}` | Grouping that Prime implies (fraction, exponent, right-nested sums from symbolic results); not shown in Prime |
 | `(a + b) / 2` | Explicit parentheses, shown in Prime |
 | `π`, `e`, `∞` | Constants |
+| `x ≡ expr` | Global definition |
+| `s := 5km`, `T := 20°C`, `v := 3m / s` | Units: a number followed by a unit (Prime recognizes unit names itself; a variable of the same name wins, as when typing) |
+| `s / t = _ km / hr` | Evaluation shown in the given units (`_` stands for the value) |
+| `i := 0..10`, `x := 0, 0.5..2` | Range; the second value sets the step |
+| `a < b`, `a ≤ b`, `a ≥ b`, `a ≠ b` | Comparisons (`<=`, `>=`, `!=` work too) |
+| `a ∧ b`, `a ∨ b`, `¬a` | And, or, not (`¬` binds like a minus sign: `¬(a ≠ b)`) |
+| `"text"` | String |
+| `f(x) := {t ← x; t + 1}` | Program: statements separated by `;` (`:=` inside a block works too) |
+| `{if c {a} elseif d {b} else {e}}` | Conditional statement (the `if(c, a, b)` function is unchanged) |
+| `{for i ∈ 1..n {s ← s + i}; s}` | For loop (`in` works for `∈`) |
+| `{while k < n {k ← k + 1}; k}` | While loop |
+| `return x`, `break`, `continue` | Leave the program, the loop, or this round of it |
+| `{try {1 / x} catch {0}}` | On error |
+| `{5;}` | A program of one expression (`{5}` is just grouping) |
 
 Precedence, from loosest: `:=`, `->`, `\|`, `=`/`>`, `+`/`-`, `*`/`/`/implicit multiplication, unary minus, `^`. So `-x^2` is `-(x^2)`. Operators are read left to right (`a = b = c` is `(a = b) = c`, as Prime stores chained equations).
 
@@ -181,7 +195,7 @@ python3 mcdx_converter.py repack my_sheet_edit/ my_sheet_modified.mcdx
 
 ## Limitations
 
-- Only a subset of Mathcad's math constructs are supported for editable round-trip. Complex programming (if/for/while), units, 3D plots, and embedded Excel components are preserved but not editable in YAML.
+- Not every Mathcad construct has a text form yet: plots, solve blocks, "also if" in programs, unit names containing `/` (custom units such as `km/h`), embedded Excel components and other components are preserved but not editable as text.
 - `result.xml` (cached calculation results) is preserved as-is. Mathcad Prime will recalculate the sheet if the cached results are stale.
 - Editing a math region rebuilds it from the text notation. Some constructs come back as an equivalent but differently encoded expression (for example `2π` as an explicit multiplication); `tests/test_notation.py` lists the known gaps.
 
@@ -207,7 +221,7 @@ Or in an MCP config file:
 | `list_regions(path)` | id, type, parent (for inline math) and content of every region |
 | `read_region(path, region_id)` | all fields of one region |
 | `edit_math(path, region_id, math)` | replace an expression; fails cleanly if it doesn't parse |
-| `edit_text(path, region_id, text)` | replace a text region's text |
+| `edit_text(path, region_id, text)` | replace a text region's text; lines and words that stay keep their formatting (bold, italic, ...) |
 | `add_math(path, math, after?)` | add a math region below another (or at the end) |
 | `add_text(path, text, after?, like?)` | add a text region (one paragraph per line); `like` copies the formatting of an existing text region, e.g. a section heading |
 | `delete_region(path, region_id)` | delete a region |
@@ -216,7 +230,7 @@ Or in an MCP config file:
 | `validate_worksheet(path)` | check the current state against Prime's XML schemas (see "Check against Prime's schemas"); fast, Prime need not run |
 | `save_worksheet(path, out_path?, overwrite?)` | write to disk; replacing a file needs `overwrite=true`. Works like "Save As": afterwards the worksheet is open under `out_path` and `path` is the untouched file on disk. Reports `schema_issues` (`null` when no Prime install provides the schemas) |
 | `close_worksheet(path, discard?)` | forget a worksheet; refuses unsaved edits unless `discard=true` |
-| `verify_in_prime(path)` | calculate the current state (unsaved edits included) in Mathcad Prime: `results` lists the value (or Prime's error message) of every region that shows one, such as `x =`; also reports whether Prime accepted the file and which math regions it re-encoded (labels Prime marks as contextual are ignored). Needs Prime running (see "Checking in Mathcad Prime") |
+| `verify_in_prime(path)` | calculate the current state (unsaved edits included) in Mathcad Prime: `results` lists the value (or Prime's error message) of every region that shows one, such as `x =`; also reports whether Prime accepted the file, which math regions it re-encoded (labels Prime marks as contextual are ignored) and which text regions it changed or dropped. Needs Prime running (see "Checking in Mathcad Prime") |
 
 Edits stay in memory until `save_worksheet`. Errors (bad math, unknown region, existing file) come back as tool errors the model can read and correct.
 

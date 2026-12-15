@@ -250,7 +250,9 @@ def test_add_text_like_copies_formatting():
     new = ws._find(rid)
     model = ws._find("21")
     fd = f"{{http://schemas.microsoft.com/winfx/2006/xaml/presentation}}FlowDocument"
-    assert dict(new.find(f"{{{WS_NS}}}text").find(fd).attrib) == dict(model.find(f"{{{WS_NS}}}text").find(fd).attrib)
+    new_attrs = dict(new.find(f"{{{WS_NS}}}text").find(fd).attrib)
+    assert new_attrs.pop("{http://www.w3.org/XML/1998/namespace}space") == "preserve"
+    assert new_attrs == dict(model.find(f"{{{WS_NS}}}text").find(fd).attrib)
     assert new.find(f"{{{WS_NS}}}text").get("is-text-block") == "true"
     assert new.get("width") == model.get("width")
     assert new.get("left") == model.get("left")  # headings line up, whatever region it follows
@@ -280,3 +282,18 @@ def test_save_to_other_path_works_like_save_as(tmp_path):
     ws.save(overwrite=True)  # goes to out.mcdx now, never back to the source
     assert Worksheet.open(str(out)).region("11")["math_string"] == "N := [[3], [4]]"
     assert src.read_bytes() == open(SAMPLE, "rb").read()
+
+
+def test_own_function_named_like_a_keyword_gets_no_keyword_label(tmp_path):
+    """root, find, ... are Prime keywords, but a worksheet may define its own
+    function by that name; calls to it must resolve to the definition."""
+    from mcdx_utils import MATH_NS
+    ws = Worksheet.new(str(tmp_path / "k.mcdx"))
+    a = ws.add_math("find(x) := x + 1")
+    b = ws.add_math("find(2) =", after=a)
+    c = ws.add_math("root(x^2 - 2, x, 0, 2) =", after=b)
+    head = lambda rid: next(ws._find(rid).iter(f"{{{MATH_NS}}}apply"))[0]
+    assert head(b).get("labels") is None
+    assert head(c).get("labels") == "KEYWORD"
+    ws.set_math(c, "find(5) =")
+    assert head(c).get("labels") is None

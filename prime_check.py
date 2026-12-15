@@ -14,6 +14,7 @@ The wrapper uses the Wine build that runs Prime, because two Wine builds
 cannot share one wineserver.
 """
 
+import atexit
 import copy
 import json
 import os
@@ -116,11 +117,15 @@ def _parse_report(output: str) -> Optional[dict]:
 def check_in_prime(mcdx_path: str, timeout: float = 900, keep_dir: Optional[str] = None) -> PrimeResult:
     """Open a copy of ``mcdx_path`` in Prime, recalculate, save it as a new file.
 
-    The re-saved copy is written to ``keep_dir`` (or a fresh temp dir, which is
-    kept) and returned as ``resaved_path``.
+    The re-saved copy is written to ``keep_dir`` and returned as
+    ``resaved_path``. Without ``keep_dir`` it goes to a temp dir that is
+    removed when the Python process exits.
     """
     dll = build_harness()
-    work = keep_dir or tempfile.mkdtemp(prefix="mcdx-prime-")
+    work = keep_dir
+    if work is None:
+        work = tempfile.mkdtemp(prefix="mcdx-prime-")
+        atexit.register(shutil.rmtree, work, ignore_errors=True)
     os.makedirs(work, exist_ok=True)
     src = os.path.join(work, "input.mcdx")
     dst = os.path.join(work, "prime-resaved.mcdx")

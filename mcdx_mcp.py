@@ -60,10 +60,23 @@ NOTATION_HELP = """\
 | `integral(f(x), x, a, b)` | Definite integral |
 | `limit(f(x), x, ∞)` | Limit |
 | `sqrt(x)`, `nthroot(n, x)` | Roots |
-| `+ - * / ^`, `>` | Operators |
+| `+ - * / ^` | Operators |
+| `<  >  ≤  ≥  ≠`, `∧  ∨  ¬` | Comparisons, and/or/not (`¬(a ≠ b)` needs the parentheses) |
 | `π`, `e`, `∞` | Constants |
+| `x ≡ expr` | Global definition |
+| `s := 5km`, `T := 20°C` | Units: number followed by unit name (`m * g =` gives newtons) |
+| `s / t = _ km / hr` | Evaluation shown in these units |
+| `i := 0..10`, `x := 0, 0.5..2` | Range (second value sets the step) |
+| `"text"` | String, e.g. `error("negative")` |
+| `f(x) := {t ← x; t + 1}` | Program block, statements separated by `;` |
+| `{if c {a} elseif d {b} else {e}}` | Conditional statement |
+| `{for i ∈ 1..n {s ← s + i}; s}` | For loop |
+| `{while k < n {k ← k + 1}; k}` | While loop |
+| `return x`, `break`, `continue` | In programs |
+| `{try {1 / x} catch {0}}` | On error |
+| `{5;}` | One-expression program (`{5}` is grouping) |
 
-Units, programming blocks and plots are not editable: regions using them are
+Plots, solve blocks and components are not editable: regions using them are
 kept verbatim unless you replace them."""
 
 server = MCPServer("mcdx", instructions=INSTRUCTIONS)
@@ -145,7 +158,8 @@ class Closed(TypedDict):
 
 class PrimeChange(TypedDict):
     region_id: str
-    kind: str  # "math": Prime reads it differently; "attributes": same math, different labels etc.
+    kind: str  # "math": Prime reads it differently; "attributes": same math, different labels etc.;
+    # "text": a text region's text differs or is missing
     ours: str
     prime: str
 
@@ -268,8 +282,9 @@ def edit_math(path: str, region_id: str, math: str) -> Edited:
 @server.tool(annotations=EDIT)
 def edit_text(path: str, region_id: str, text: str) -> Edited:
     """Replace a text region's text, one paragraph per line. The region's font,
-    size and colours are kept; inline formatting (bold words etc.) is not. Inline
-    math inside the region is kept."""
+    size and colours are kept, and so is the formatting (bold, italic, ...) of
+    every line and word you leave unchanged; new words take the formatting next
+    to them. Inline math inside the region is kept."""
     ws = _sheet(path)
     _run(ws.set_text, region_id, text)
     return {"region": _summary(ws.region(region_id)), "dirty": ws.dirty}
@@ -387,6 +402,12 @@ def _math_in_order(data: bytes) -> List[tuple]:
     return result
 
 
+def _texts_in_order(data: bytes) -> List[tuple]:
+    """(region-id, text) for each text region, in document order."""
+    ws = Worksheet.from_bytes(data, "verify.mcdx")
+    return [(r["region_id"], r.get("text", "")) for r in ws.regions() if r["type"] == "text"]
+
+
 def _bytes_io(data: bytes):
     import io
     return io.BytesIO(data)
@@ -433,7 +454,8 @@ if prime_check is not None:
         ``expr ->`` to let Prime fill it in) and Prime's error messages.
         Also reports whether Prime accepted the file and ``changed_by_prime``:
         math regions Prime re-encoded differently from what we wrote ("math": reads
-        differently, "attributes": same math). Text and plot regions are not compared.
+        differently, "attributes": same math) and text regions whose text Prime
+        changed or dropped ("text"). Plot regions are not compared.
         Needs Mathcad Prime (under Wine) running; takes a few seconds. Nothing is
         written to ``path``."""
         if not prime_check.prime_available():
@@ -457,6 +479,13 @@ if prime_check is not None:
                 if len(theirs) != len(mine):
                     changes.append({"region_id": "*", "kind": "math", "ours": f"{len(mine)} math regions",
                                     "prime": f"{len(theirs)} math regions"})
+                our_texts, prime_texts = _texts_in_order(data), _texts_in_order(prime_data)
+                if len(our_texts) != len(prime_texts):
+                    changes.append({"region_id": "*", "kind": "text", "ours": f"{len(our_texts)} text regions",
+                                    "prime": f"{len(prime_texts)} text regions"})
+                for (rid, a), (_prime_rid, b) in zip(our_texts, prime_texts):
+                    if a != b:
+                        changes.append({"region_id": rid, "kind": "text", "ours": a, "prime": b})
                 calculated = results_by_region(prime_data)
                 # Prime renumbers regions on save: map its ids back to ours by position.
                 for (rid, a), (prime_rid, b) in zip(mine, theirs):

@@ -30,6 +30,7 @@ from lxml import etree
 from mcdx_regions import (
     RepackError,
     all_regions,
+    defined_functions,
     dict_to_region,
     math_from_string,
     parent_region,
@@ -37,11 +38,12 @@ from mcdx_regions import (
     region_to_dict,
     worksheet_root,
     _make_xaml_flowdoc,
+    edited_flowdoc,
 )
 from mcdx_blank import blank_package
 from mcdx_layout import math_size, text_size, text_width, value_heights
 from mcdx_utils import WS_NS, XAML_NS, parse_xml, to_xml_bytes
-from mcdx_xaml import text_lookup
+from mcdx_xaml import document_lookup, text_lookup
 
 WORKSHEET_XML = "mathcad/worksheet.xml"
 
@@ -71,6 +73,7 @@ class Worksheet:
         self._originals: Dict[str, Optional[etree._Element]] = {}
         parts = {info.filename: d for info, d in entries}
         self._text_lookup = text_lookup(parts.get)
+        self._document_lookup = document_lookup(parts.get)
         self._max_id = max((int(r.get("region-id")) for r in all_regions(root)
                             if (r.get("region-id") or "").isdigit()), default=-1)
         self._modified = False  # tree differs from the file that was opened
@@ -154,13 +157,16 @@ class Worksheet:
         self._touch()
 
     def set_text(self, rid: str, text: str) -> None:
-        """Replace a text region's plain text. Nested inline-math regions stay."""
+        """Replace a text region's text (one paragraph per line). Lines and
+        characters that stay keep their formatting (bold, italic, ...); new
+        ones take the formatting next to them. Nested inline-math regions stay."""
         region = self._find(rid)
         text_el = region.find(_ws("text"))
         if text_el is None:
             raise ValueError(f"region {rid} is not a text region")
         fd = text_el.find(f"{{{XAML_NS}}}FlowDocument")
-        new_fd = _make_xaml_flowdoc(text, dict(fd.attrib) if fd is not None else None)
+        idref = text_el.get("item-idref")
+        new_fd = edited_flowdoc(text, fd, self._document_lookup(idref) if idref else None)
         if fd is not None:
             text_el.replace(fd, new_fd)
         else:
@@ -241,6 +247,7 @@ class Worksheet:
         region.set("top", _num(top))
         region.set("left", left)
 
+        self._make_room(regions_el, float(anchor.get("top", "0")) if anchor is not None else top, top, size[1])
         if anchor is not None:
             anchor.addnext(region)
         else:
@@ -248,6 +255,23 @@ class Worksheet:
         self._max_id += 1
         self._touch()
         return region
+
+    @staticmethod
+    def _make_room(regions_el: etree._Element, anchor_top: float, top: float, height: float) -> None:
+        """Push the regions that start below the anchor's top down (in whole
+        grid steps, so they stay on Prime's grid) if a region of ``height``
+        placed at ``top`` would reach into them, like Prime does when content
+        is inserted. Regions beside the anchor (same top) stay."""
+        below = [r for r in regions_el if float(r.get("top", "0")) > anchor_top + 1e-6]
+        if not below:
+            return
+        needed = top + height + NEW_REGION_GAP
+        first = min(float(r.get("top", "0")) for r in below)
+        if first >= needed:
+            return
+        shift = ceil((needed - first) / GRID - 1e-6) * GRID
+        for r in below:
+            r.set("top", _num(float(r.get("top", "0")) + shift))
 
     def delete(self, rid: str) -> None:
         """Delete a region (and any regions nested inside it).
@@ -266,10 +290,10 @@ class Worksheet:
         region.getparent().remove(region)
         self._touch()
 
-    @staticmethod
-    def _parse(text: str, tag: str, original: Optional[etree._Element]) -> etree._Element:
+    def _parse(self, text: str, tag: str, original: Optional[etree._Element]) -> etree._Element:
+        own = defined_functions(m[0] for m in self._root.iter(_ws("math")) if len(m))
         try:
-            return math_from_string(text, tag, original)
+            return math_from_string(text, tag, original, own)
         except Exception as e:
             raise RepackError(f"cannot parse math string {text!r}: {e}") from e
 
@@ -285,6 +309,7 @@ class Worksheet:
         listing every region that can't be built; the worksheet is then unchanged.
         """
         base = {r.get("region-id"): r for r in all_regions(self._root)}
+        own = defined_functions(m[0] for m in self._root.iter(_ws("math")) if len(m))
         nested_ids = {rid for rid, r in base.items() if parent_region(r) is not None}
         built: List[Tuple[str, etree._Element, bool]] = []
         errors: List[str] = []
@@ -292,7 +317,8 @@ class Worksheet:
             rid = data.get("region_id")
             orig = base.get(str(rid)) if rid is not None else None
             try:
-                region, changed = dict_to_region(data, orig, allow_fallback, self._text_lookup)
+                region, changed = dict_to_region(data, orig, allow_fallback, self._text_lookup,
+                                                 self._document_lookup, own)
             except RepackError as e:
                 errors.append(f"region {rid}: {e}")
                 continue

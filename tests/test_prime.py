@@ -115,3 +115,55 @@ def test_new_worksheet_calculates_in_prime(tmp_path):
     assert len(boxes) == 8
     for (top, height), (next_top, _h) in zip(boxes, boxes[1:]):
         assert next_top >= top + height - 1, boxes
+
+
+def _package_document(path, text_contains):
+    """Prime's saved XAML (Document.xaml) of the text region containing a string."""
+    import io
+    import re
+    import zipfile
+    from lxml import etree
+    from mcdx_utils import WS_NS
+    z = zipfile.ZipFile(path)
+    rels = z.read("mathcad/_rels/worksheet.xml.rels").decode()
+    for text in etree.fromstring(z.read("mathcad/worksheet.xml")).iter(f"{{{WS_NS}}}text"):
+        target = re.search(rf'Target="/([^"]+)" Id="{text.get("item-idref")}"', rels)
+        if target:
+            xaml = zipfile.ZipFile(io.BytesIO(z.read(target.group(1)))).read("Xaml/Document.xaml").decode("utf-8-sig")
+            if text_contains in xaml:
+                return xaml
+    return None
+
+
+def test_text_edit_keeps_formatting_in_prime(tmp_path):
+    """Bold and italic words stay formatted when other words of the text are
+    edited, and Prime keeps the region (it drops it when the placeholder has
+    the style="Normal" its own packages carry)."""
+    from lxml import etree
+    from mcdx_utils import WS_NS, XAML_NS
+    from mcdx_worksheet import Worksheet
+    ws = Worksheet.open(SAMPLE)
+    ws.set_text("0", "placeholder")
+    fd = ws._find("0").find(f"{{{WS_NS}}}text").find(f"{{{XAML_NS}}}FlowDocument")
+    for child in list(fd):
+        fd.remove(child)
+    para = etree.SubElement(fd, f"{{{XAML_NS}}}Paragraph")
+    etree.SubElement(para, f"{{{XAML_NS}}}Run", FontWeight="Bold").text = "Result"
+    etree.SubElement(para, f"{{{XAML_NS}}}Run").text = ": the value is "
+    etree.SubElement(etree.SubElement(para, f"{{{XAML_NS}}}Italic"), f"{{{XAML_NS}}}Run").text = "small"
+    ws.save(str(tmp_path / "formatted.mcdx"))
+    first = check_in_prime(str(tmp_path / "formatted.mcdx"), keep_dir=str(tmp_path / "p1"))
+    assert first.loaded, first.log
+
+    ws = Worksheet.open(first.resaved_path)  # now the formatting is in Prime's own package
+    region = next(r for r in ws.regions() if r.get("text", "").startswith("Result"))
+    ws.set_text(region["region_id"], "Result: the value is tiny\nA second line")
+    ws.save(str(tmp_path / "edited.mcdx"))
+    second = check_in_prime(str(tmp_path / "edited.mcdx"), keep_dir=str(tmp_path / "p2"))
+    assert second.loaded, second.log
+    texts = [r.get("text") for r in Worksheet.open(second.resaved_path).regions() if r["type"] == "text"]
+    assert "Result: the value is tiny\nA second line" in texts
+    xaml = _package_document(second.resaved_path, "tiny")
+    assert 'FontWeight="Bold">Result</Run>' in xaml
+    assert '<Italic FontStyle="Italic"><Run style="Normal">tiny</Run></Italic>' in xaml
+    assert ">: the value is </Run>" in xaml
